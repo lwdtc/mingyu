@@ -2,7 +2,7 @@ import { normalizeYear } from '../../core/date-coord-normalize';
 import { createClientId } from '../../lib/client-id';
 import { warnDev } from '../../lib/dev-log';
 import { mountains, mountainTrigram } from '../../systems/compass';
-import { onStorageChange } from '../browser-storage';
+import { onStorageChange, requireBrowserStorage } from '../browser-storage';
 import { withSettingsWriteLock } from '../web-settings';
 import { deleteFloorPlanImageBlob, loadFloorPlanImageBlob } from './floor-plan-persistence';
 import { BACKUP_SETTINGS_RESTORED_EVENT } from './workspace-preferences';
@@ -40,6 +40,8 @@ export type ResidentClock =
 export interface ResidentMember {
   id: string; name: string; birthYear: number; birthMonth?: number; birthDay?: number;
   clock?: ResidentClock; timezone?: number; timeZoneId?: string; applyChinaDst?: boolean;
+  /** 仅在转入择日八字时沿用。命卦年界直接比较出生瞬时。 */
+  trueSolarLongitude?: number;
   gender: 'male' | 'female'; role?: string; caseId?: string;
 }
 
@@ -51,6 +53,8 @@ export interface HouseProfile {
   uncertaintyDegrees: number; constructionYear: number; moveInYear?: number; xuankongMode: '下卦' | '替卦';
   flowGranularity: 'year' | 'date'; flowYear: number; flowDate: string; // YYYY-MM-DD
   flowHour?: number;
+  flowMinute?: number;
+  flowSecond?: number;
   residents: ResidentMember[]; primaryResidentId: string;
   roomPlacements: Partial<Record<FloorMarkerKind, string>>; hasCompletedWizard?: boolean;
   floorPlan: FloorPlanConfig; updatedAt: string;
@@ -170,6 +174,7 @@ function sanitizeResidents(raw: unknown, base: HouseProfile): ResidentMember[] {
         ...(row.clock && typeof row.clock === 'object' && { clock: row.clock }),
         ...(typeof row.timezone === 'number' && Number.isFinite(row.timezone) && { timezone: row.timezone }),
         ...(row.applyChinaDst === true && { applyChinaDst: true }),
+        ...(typeof row.trueSolarLongitude === 'number' && Math.abs(row.trueSolarLongitude) <= 180 && { trueSolarLongitude: row.trueSolarLongitude }),
         ...(timeZoneId && { timeZoneId }), ...(role && { role }), ...(caseId && { caseId }),
       };
     });
@@ -217,6 +222,8 @@ function sanitizeProfile(raw: Partial<HouseProfile>, fallbackIndex: number): Hou
   const residents = sanitizeResidents(raw.residents, base);
   const primaryResidentId = residents.find(({ id }) => id === raw.primaryResidentId)?.id ?? residents[0]!.id;
   const flowHour = roundedInRange(raw.flowHour, 0, 23);
+  const flowMinute = flowHour === undefined ? undefined : roundedInRange(raw.flowMinute, 0, 59);
+  const flowSecond = flowMinute === undefined ? undefined : roundedInRange(raw.flowSecond, 0, 59);
   return {
     ...base,
     name: trimText(raw.name, 60, base.name),
@@ -238,6 +245,8 @@ function sanitizeProfile(raw: Partial<HouseProfile>, fallbackIndex: number): Hou
     flowDate: typeof raw.flowDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.flowDate)
       ? raw.flowDate : base.flowDate,
     ...(flowHour !== undefined && { flowHour }),
+    ...(flowMinute !== undefined && { flowMinute }),
+    ...(flowSecond !== undefined && { flowSecond }),
     residents, primaryResidentId, roomPlacements: sanitizeRoomPlacements(raw.roomPlacements),
     hasCompletedWizard: Boolean(raw.hasCompletedWizard), floorPlan: sanitizeFloorPlan(raw.floorPlan),
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
@@ -268,7 +277,7 @@ export function decodeHouseProfilesStore(value: unknown): HouseProfilesStore | n
 export function loadHouseProfilesStore(): HouseProfilesStore {
   let readFailed = false;
   try {
-    const raw = globalThis.window?.localStorage.getItem(PROFILES_STORAGE_KEY);
+    const raw = typeof window !== 'undefined' ? requireBrowserStorage().getItem(PROFILES_STORAGE_KEY) : undefined;
     if (raw != null) {
       const decoded = decodeHouseProfilesStore(JSON.parse(raw));
       if (decoded) return decoded;
@@ -298,7 +307,7 @@ export function subscribeHouseProfilesStore(onChange: (store: HouseProfilesStore
 export function saveHouseProfilesStore(store: HouseProfilesStore): boolean {
   if (store.readFailed) return false;
   try {
-    window.localStorage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(store));
+    requireBrowserStorage().setItem(PROFILES_STORAGE_KEY, JSON.stringify(store));
     return true;
   } catch (error) {
     warnDev('fengshui-store', '保存风水方案失败', error);

@@ -1,11 +1,17 @@
 import catalog from './data/ying-qi-catalog.json';
+import { findNearestGanzhiDates, formatNearestGanzhiMatches } from '../shared/ganzhi-date-scan';
 import { EARTHLY_BRANCHES, LIUCHONG_MAP, LIUHE_MAP, type EarthlyBranch } from '../ganzhi-foundation';
-import { branchPalaces, getTianPanStems, hasTianPanStem, inspectQimenPalaceObstructions } from './palace';
+import type { futureDayReferences } from '../../router-model/relative-day';
+import { branchPalaces, findTianPanByStem, getTianPanStems, hasTianPanStem, inspectQimenPalaceObstructions, punishmentBranches, qimenSector, stemTombs } from './palace';
+import { describeQimenStem, findDiPanByStem, getDunJiaStem } from './layout';
 import type { QimenData } from './types';
 
-type TimingChart = Pick<QimenData, 'jiuGongGe' | 'voidPalaces' | 'horseStar'>;
+type TimingChart = Pick<QimenData, 'jiuGongGe' | 'voidPalaces' | 'horseStar' | 'timezoneOffsetMinutes' | 'civilTime'>;
+const dateClock = (chart: TimingChart) => ({
+  timezoneOffsetMinutes: chart.timezoneOffsetMinutes, timeZoneId: chart.civilTime?.timeZoneId,
+});
 export interface QimenTimingTrigger {
-  kind: '用神冲合' | '填实' | '冲空' | '庚格' | '冲墓' | '冲刑' | '冲宫' | '冲迫' | '值使宫数' | '马星冲动';
+  kind: '用神冲合' | '填实' | '冲空' | '合空' | '庚格' | '冲墓' | '冲刑' | '冲宫' | '冲迫' | '值使宫数' | '马星冲动';
   palace?: number;
   branches?: readonly string[];
   stems?: readonly string[];
@@ -25,18 +31,17 @@ interface TimingConditions {
   hasVoid: boolean;
   classicPatterns: unknown[];
   voidBranches: string[];
+  ganzhi?: { month?: string; day?: string };
 }
-const yangInner = new Set(catalog.yangInner);
-// 六仪所刑之支。同一宫含两支时，只取其一作为该仪的刑支。
-const punishmentBranches: Record<string, EarthlyBranch> = { 戊: '卯', 己: '未', 庚: '寅', 辛: '午', 壬: '辰', 癸: '巳' };
-const distance = (palace: number, isYangDun: boolean) => palace === 5 ? '中宫' : (yangInner.has(palace) === isYangDun ? '内宫' : '外宫');
 
 /** 未按具体事项选用神时，仅以值符宫作通用应期参考。 */
 export function estimateYingQiRhythm(options: TimingConditions, yongShen?: TimingChart['jiuGongGe'][number]) {
   const { isYangDun, zhiFuLandingPalace: fu, zhiShiLandingPalace: shi, isFuyin, isFanyin, hasHorse, hasVoid } = options;
   if ([fu, shi].some((palace) => !Number.isInteger(palace) || palace < 1 || palace > 9)) throw new Error('奇门应期宫位必须是 1-9 的整数。');
-  const base = distance(yongShen?.gong ?? fu, isYangDun), shiDistance = distance(shi, isYangDun), dun = isYangDun ? '阳遁' : '阴遁';
-  const distanceWeight = (position: ReturnType<typeof distance>) => position === '内宫' ? -1 : position === '外宫' ? 1 : 0;
+  const base = `${qimenSector(isYangDun, yongShen?.gong ?? fu)}宫` as const;
+  const shiDistance = `${qimenSector(isYangDun, shi)}宫` as const;
+  const dun = isYangDun ? '阳遁' : '阴遁';
+  const distanceWeight = (position: typeof base) => position === '内宫' ? -1 : position === '外宫' ? 1 : 0;
   let weight = distanceWeight(base) + distanceWeight(shiDistance);
   const sources = [yongShen ? '事项用神落' + yongShen.name + '（' + dun + base + '）' : base === '中宫' ? `值符通用参考落${fu}宫（中宫），盘内远近取象居中`
     : `值符通用参考落${fu}宫（${dun}${base}${base === '内宫' ? '速' : '迟'}应取象），盘内远近取象偏${base === '内宫' ? '近' : '远'}`];
@@ -47,11 +52,20 @@ export function estimateYingQiRhythm(options: TimingConditions, yongShen?: Timin
     sources.push(rule.text);
   }
   if (hasVoid && options.voidBranches.length) {
+    let hasActiveClash = false;
     const voidDesc = options.voidBranches.map((branch) => {
-      const index = EARTHLY_BRANCHES.indexOf(branch as EarthlyBranch);
-      return index < 0 ? branch : `${branch}（逢${EARTHLY_BRANCHES[(index + 6) % 12]}冲实）`;
+      if (!Object.hasOwn(LIUCHONG_MAP, branch)) return branch;
+      const clash = LIUCHONG_MAP[branch as EarthlyBranch];
+      const activeTags = [
+        options.ganzhi?.month?.[1] === clash ? '月' : '',
+        options.ganzhi?.day?.[1] === clash ? '日' : '',
+      ].filter(Boolean);
+      if (activeTags.length) hasActiveClash = true;
+      return activeTags.length
+        ? `${branch}（已值${activeTags.join('/')}${clash}冲空，候${branch}填实）`
+        : `${branch}（逢${clash}冲实）`;
     }).join('、');
-    sources.push(`空亡在${voidDesc}，待填实/冲实之月日应`);
+    sources.push(hasActiveClash ? `空亡在${voidDesc}，已值当下冲空，后续候填实之月日应` : `空亡在${voidDesc}，待填实/冲实之月日应`);
   }
   if (!yongShen && options.classicPatterns.length) sources.push(catalog.broadReference);
   const rhythm: '快' | '中' | '慢' = weight >= 2 ? '慢' : weight <= -2 ? '快' : '中';
@@ -67,27 +81,55 @@ export function estimateYingQiRhythm(options: TimingConditions, yongShen?: Timin
   return { rhythm, sources, triggerConditions, limitations, description: parts.join('') };
 }
 
-export function estimateYingQi(options: TimingConditions, context?: { chart: TimingChart; yongShenPalace?: number }) {
+export function estimateYingQi(options: TimingConditions, context?: { chart: TimingChart; yongShenPalace?: number; ganzhi?: { month?: string; day?: string }; includeHeVoid?: boolean; timestamp?: number }) {
   const { zhiFuLandingPalace: fu, zhiShiLandingPalace: shi } = options;
   const yongShen = context?.chart.jiuGongGe.find((p) => p.gong === context.yongShenPalace);
   const palace = yongShen ?? context?.chart.jiuGongGe.find((p) => p.gong === fu);
   const voidBranches = context ? context.chart.voidPalaces?.filter((v) => v.palace === palace?.gong).map((v) => v.branch) ?? [] : options.voidBranches;
   const horse = context?.chart.horseStar;
+  const ganzhi = context?.ganzhi ?? options.ganzhi;
   const rhythm = estimateYingQiRhythm(context ? {
     ...options, voidBranches, hasVoid: voidBranches.length > 0,
     hasHorse: Boolean(horse && (horse.palace === palace?.gong || horse.palace === shi)),
+    ganzhi,
   } : options, yongShen);
   const candidateTriggers: QimenTimingTrigger[] = [{
     kind: '值使宫数', palace: shi, count: shi, condition: '值使落' + shi + '宫，取宫数' + shi + '作参考，时间尺度随问题期限核定',
   }];
   const palaceBranches = EARTHLY_BRANCHES.filter((branch) => branchPalaces[branch] === palace?.gong);
   const addBranches = (kind: QimenTimingTrigger['kind'], branches: readonly string[], condition: string) => {
-    if (branches.length) candidateTriggers.push({ kind, palace: palace?.gong, branches, condition: condition + branches.join('、') });
+    if (!branches.length) return;
+    const needDate = kind === '填实' || kind === '冲空' || kind === '冲墓' || kind === '马星冲动';
+    const near = needDate && context?.timestamp !== undefined
+      ? formatNearestGanzhiMatches(findNearestGanzhiDates(context.timestamp, { ...dateClock(context.chart), branches, maxDays: 60, limit: 1 }))
+      : '';
+    candidateTriggers.push({ kind, palace: palace?.gong, branches, condition: `${condition}${branches.join('、')}${near ? `(${near})` : ''}` });
   };
   const opposite = (branches: readonly EarthlyBranch[]) => [...new Set(branches.map((b) => LIUCHONG_MAP[b]))];
   if (yongShen) addBranches('用神冲合', [...new Set(palaceBranches.flatMap((b) => [LIUCHONG_MAP[b], LIUHE_MAP[b]]))], yongShen.name + '支逢冲或六合：');
-  addBranches('填实', voidBranches, '参考宫旬空，候同支填实：');
-  addBranches('冲空', opposite(voidBranches.filter((b): b is EarthlyBranch => Object.hasOwn(LIUCHONG_MAP, b))), '参考宫旬空，候对支冲空：');
+  const matchBranchTags = (branch: string) =>
+    [ganzhi?.month?.[1] === branch ? '月' : '', ganzhi?.day?.[1] === branch ? '日' : ''].filter(Boolean);
+  const addVoidTiming = (
+    kind: '填实' | '冲空' | '合空',
+    branches: readonly string[],
+    activeLabel: string,
+    pendingLabel: string,
+  ) => {
+    const active = branches.filter((b) => matchBranchTags(b).length > 0);
+    const pending = branches.filter((b) => !active.includes(b));
+    if (active.length) {
+      const tags = [...new Set(active.flatMap(matchBranchTags))].join('/');
+      addBranches(kind, active, `参考宫旬空已值${tags}建${activeLabel}：`);
+    }
+    addBranches(kind, pending, pendingLabel);
+  };
+  addVoidTiming('填实', voidBranches, '填实出空', '参考宫旬空，候同支填实：');
+  const validVoidBranches = voidBranches.filter((b): b is EarthlyBranch => Object.hasOwn(LIUCHONG_MAP, b));
+  addVoidTiming('冲空', opposite(validVoidBranches), '冲空', '参考宫旬空，候对支冲空：');
+  const heVoidBranches = [...new Set(validVoidBranches.map((b) => LIUHE_MAP[b]))];
+  if (context?.includeHeVoid) {
+    addVoidTiming('合空', heVoidBranches, '六合解空（合空暂应，仍宜候填实）', '参考宫旬空，候六合解空之支：');
+  }
   if (palace) {
     const stems = getTianPanStems(palace);
     const { doorPressure, punishments, tombs } = inspectQimenPalaceObstructions(palace);
@@ -109,4 +151,67 @@ export function estimateYingQi(options: TimingConditions, context?: { chart: Tim
     condition: '马星' + horse.branch + '逢冲时，观察行动、迁移或消息流转是否启动',
   });
   return { ...rhythm, candidateTriggers, boundary: QIMEN_TIMING_BOUNDARY };
+}
+
+/** 目标日按盘面钟表的公历日递推；盘内日柱仍按原换日口径。 */
+export function buildQimenTomorrowNote(
+  data: QimenData,
+  days: ReturnType<typeof futureDayReferences>,
+  focalGongs: ReadonlySet<number>,
+  compactBoard: boolean,
+): string {
+  return days.map(({ offset, label }) => {
+    const [day] = findNearestGanzhiDates(data.timestamp, {
+      ...dateClock(data), startOffsetDays: offset, maxDays: offset, limit: 1,
+    });
+    if (!day) return `${label}的当地公历日不存在，不作引动推算`;
+    return `盘面钟表${day.date}：${targetDayNote(data, label, day.ganZhi, focalGongs, compactBoard)}`;
+  }).join('；');
+}
+
+function targetDayNote(data: QimenData, label: string, cycle: string, focalGongs: ReadonlySet<number>, compactBoard: boolean) {
+  const tmrStem = getDunJiaStem(cycle);
+  const br = cycle[1];
+  const gongNum = br ? branchPalaces[br] : undefined;
+  const tmrPalace = gongNum ? data.jiuGongGe.find((p) => p.gong === gongNum) : undefined;
+  const isTmrVoid = Boolean(tmrPalace && data.voidPalaces?.some((v) => v.branch === br));
+  const pairTag = tmrPalace ? `引动${tmrPalace.tianPan.stem}+${tmrPalace.diPan.stem}` : '';
+  const stemPalace = findTianPanByStem(data, tmrStem);
+  const stemDiPalace = findDiPanByStem(data, tmrStem);
+  const tmrTombStems = tmrPalace
+    ? [tmrPalace.tianPan.stem, tmrPalace.tianPan.companionStem].filter((s): s is string => Boolean(s && stemTombs[s]?.palace === tmrPalace.gong))
+    : [];
+  const tmrTombNote = tmrTombStems.length ? `·正值天盘${tmrTombStems.join('/')}墓库实临` : '';
+  const punishments = stemDiPalace ? inspectQimenPalaceObstructions(stemDiPalace).punishments : [];
+  const stemDiXingNote = punishments.length ? `（引动该宫${punishments.join('/')}击刑风险区）` : '';
+  const stemNote = tmrStem && (stemPalace || stemDiPalace)
+    ? `；${label}日干${describeQimenStem(cycle)}天落${stemPalace?.name ?? '—'}/地落${stemDiPalace?.name ?? '—'}${stemDiXingNote}`
+    : '';
+  const chongBr = br ? LIUCHONG_MAP[br as keyof typeof LIUCHONG_MAP] : undefined;
+  const heBr = br ? LIUHE_MAP[br as keyof typeof LIUHE_MAP] : undefined;
+  const chongPalace = chongBr && branchPalaces[chongBr] ? data.jiuGongGe.find((p) => p.gong === branchPalaces[chongBr]) : undefined;
+  const hePalace = heBr && branchPalaces[heBr] ? data.jiuGongGe.find((p) => p.gong === branchPalaces[heBr]) : undefined;
+  const chongVoid = Boolean(chongPalace && data.voidPalaces?.some((v) => v.branch === chongBr));
+  const brInteract = [
+    chongPalace ? `冲${chongPalace.name}(${chongBr}${chongVoid ? '·冲空' : ''})` : '',
+    hePalace ? `合${hePalace.name}(${heBr})` : '',
+  ].filter(Boolean).join('·');
+  const monthBr = data.ganzhi.month?.[1];
+  const stillEmpty = [...new Set(
+    (data.voidPalaces ?? [])
+      .filter((v) => v.branch !== br && v.branch !== chongBr && (!focalGongs.size || focalGongs.has(v.palace)))
+      .map((v) => {
+        if (compactBoard) {
+          const vClash = LIUCHONG_MAP[v.branch as keyof typeof LIUCHONG_MAP];
+          const mClash = Boolean(monthBr && vClash === monthBr);
+          const dClash = vClash === br;
+          const heWithTmr = heBr === v.branch;
+          if (mClash || dClash) {
+            return `${v.name}(${v.branch}·${mClash ? '已值月冲空' : `${label}冲空`}${heWithTmr ? `且${label}${br}合暂引` : ''}，仍待${v.branch}填实)`;
+          }
+        }
+        return `${v.name}(${v.branch})`;
+      }),
+  )];
+  return `${label}干支${cycle}${tmrPalace ? `（${br}${isTmrVoid ? '填' : '临'}${tmrPalace.name}${tmrTombNote}${pairTag ? `·${pairTag}` : ''}${brInteract ? `·${brInteract}` : ''}）` : ''}${stemNote}${stillEmpty.length ? `；焦点宫${stillEmpty.join('、')}仍空` : ''}`;
 }

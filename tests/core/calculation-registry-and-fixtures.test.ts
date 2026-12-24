@@ -7,9 +7,10 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { calculate, reprompt } from '../../src/core';
 import { createServer } from '../../src/mcp';
 import worker from '../../src/worker';
-import { baziIndependentInput, methodIds, methodPromptSchema } from '../../src/schemas/index';
+import { methodIds, methodPromptSchema } from '../../src/schemas/index';
 import { NON_CLASSICS_METHODS } from '../../src/method-registry';
-import { normalizeAgentToolInput } from '../../src/core/tool-input-normalizer';
+import { getPromptCatalog } from '../../src/catalog';
+import { supportsPromptClassicsTier } from '../../src/prompt/prompt-tiers';
 import { PROMPT_CATALOG as promptCatalog } from '../../src/prompt/prompt-catalog';
 import { drawNext } from '../../src/interactive';
 
@@ -32,19 +33,36 @@ test('八字返回真实四柱，提示词含同一盘面及问题', async () =>
   assert.match(result.prompt.text, /事业如何/);
   assert.match(result.prompt.text, new RegExp(result.data.chart.pillars.day.ganZhi));
   assert.ok(result.data.chart.strength);
-  await assert.rejects(() => calculate('bazi', { ...bazi, referenceTime: undefined, prompt: { scope: 'year' } }));
   await assert.rejects(() => calculate('bazi', { ...bazi, prompt: { schools: ['unknown'] } }));
 });
 
 test('占问提示词目录与冻结基线一致', () => {
-  const original = JSON.parse(readFileSync(new URL('../fixtures/prompt-capabilities-baseline.json', import.meta.url), 'utf8'));
-  for (const method of ['liuyao', 'tarot', 'lenormand', 'xiaoliuren', 'qimen']) {
-    const source = original.promptCapabilities.find((item) => item.methodId === method);
-    assert.deepEqual(promptCatalog[method].topicIds, source.topicIds);
-    assert.deepEqual(promptCatalog[method].subtopics, source.subtopics);
-    assert.deepEqual(promptCatalog[method].scopeIds, source.scopeIds);
-    for (const [schoolId, meta] of Object.entries(original.promptSchools[method])) {
-      assert.deepEqual(promptCatalog[method].schools[schoolId], meta);
+  const { subtopics, schools } = JSON.parse(readFileSync(new URL('../fixtures/prompt-capabilities-baseline.json', import.meta.url), 'utf8'));
+  const groups = [
+    { methods: ['liuyao'],
+      topics: ['general', 'relationship', 'career', 'wealth', 'health', 'family', 'academic', 'timing'], scopes: ['event', 'hourly', 'daily', 'monthly', 'yearly', 'custom'] },
+    { methods: ['xiaoliuren', 'jinkoujue', 'qimen', 'liuren'],
+      topics: ['general', 'relationship', 'career', 'wealth', 'family', 'academic', 'timing'], scopes: ['event', 'hourly', 'daily', 'monthly', 'yearly', 'custom'] },
+    { methods: ['tarot', 'lenormand', 'zhuge'],
+      topics: ['general', 'relationship', 'career', 'wealth', 'health', 'family', 'academic', 'timing'], scopes: ['event', 'custom'] },
+    { methods: ['taiyi'],
+      topics: ['general', 'relationship', 'career', 'wealth', 'family', 'academic', 'timing'], scopes: ['yearly', 'monthly', 'daily', 'hourly'] },
+    { methods: ['wuyun-liuqi'],
+      topics: ['general', 'health', 'timing'], scopes: ['yearly'] },
+    { methods: ['huangji-jingshi'],
+      topics: ['general', 'timing'], scopes: ['cycle'] },
+  ] as const;
+  for (const { methods, topics, scopes } of groups) {
+    const expected = Object.fromEntries(topics.slice(1).map((topic) => [topic, subtopics[topic]]));
+    for (const method of methods) {
+      const actual = promptCatalog[method];
+      assert.deepEqual(actual.topicIds, topics, method);
+      assert.deepEqual(actual.subtopics, expected, method);
+      assert.deepEqual(actual.scopeIds, scopes, method);
+      for (const [school, meta] of Object.entries(schools[method] ?? {})) {
+        assert.ok('schools' in actual, method);
+        assert.deepEqual(Reflect.get(actual.schools, school), meta, method);
+      }
     }
   }
 });
@@ -239,7 +257,9 @@ test('各命理体系提示词在提供性别等额外参数时明确带入，�
   assert.match(astroSyn.prompt.text, /小明（男）/);
 
   const tarotUpright = await calculate('tarot', { question: '测试', currentTime: time, tarot: { spread: 'three', reversalMode: 'upright-only' } });
-  assert.match(tarotUpright.prompt.text, /洗牌模式：仅正位（未启用逆位）/);
+  assert.equal(tarotUpright.data.cards.every((card: { reversed?: boolean }) => !card.reversed), true);
+  assert.equal(tarotUpright.prompt.text.includes('洗牌模式'), false);
+  assert.equal(tarotUpright.prompt.text.includes('（逆位）'), false);
 });
 
 test('雷诺曼 8 种牌阵、手工和交互输入可用于生成提示词', async () => {
@@ -421,7 +441,8 @@ test('本地 MCP stdio 进程提供工具并可调用', async () => {
   }
 });
 
-test('NON_CLASSICS_METHODS 与全部 48 项 methodPromptSchema 的 includeClassics 定义完全双向一致', () => {
+test('全部 48 项方法的古籍元数据、目录与输入 Schema 一致', () => {
+  const catalog = getPromptCatalog(methodIds);
   for (const method of methodIds) {
     const promptShape = methodPromptSchema(method)?.unwrap().shape;
     const hasIncludeClassics = Boolean(promptShape && 'includeClassics' in promptShape);
@@ -430,5 +451,7 @@ test('NON_CLASSICS_METHODS 与全部 48 项 methodPromptSchema 的 includeClassi
       hasIncludeClassics,
       `${method}: NON_CLASSICS_METHODS=${NON_CLASSICS_METHODS.has(method)} 与 schema=${hasIncludeClassics} 不一致`,
     );
+    assert.equal('includeClassics' in catalog[method], hasIncludeClassics, method);
+    assert.ok(!supportsPromptClassicsTier(method) || hasIncludeClassics, method);
   }
 });

@@ -44,9 +44,9 @@ export async function loadDivinationRecordResultWithStore(
   if ((expectedUpdatedAt && current.updatedAt !== expectedUpdatedAt) || stored?.result === undefined) return undefined;
   const key = `${id}:${current.updatedAt}`;
   const cached = bridge.getCachedDivinationResult(key);
-  if (cached !== undefined) return cached;
-  bridge.cacheDivinationResultInMemory(key, stored.result);
-  return stored.result;
+  const result = cached ?? stored.result;
+  if (result !== cached) bridge.cacheDivinationResultInMemory(key, result);
+  return result;
 }
 
 async function commitDivinationRecord(

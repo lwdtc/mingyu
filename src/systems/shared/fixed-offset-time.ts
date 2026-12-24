@@ -1,11 +1,12 @@
 import { inputError } from '../../core/domain-error-base';
+import { getHistoricalTimezoneOffsetAt } from './iana-zone';
 
 export interface CivilDateTimeParts { year: number; month: number; day: number; hour: number; minute: number; second: number }
 export interface CivilTimeZoneInput { timezone?: number; timeZoneId?: string }
 export type CivilDateParts = Pick<CivilDateTimeParts, 'year' | 'month' | 'day'>;
 export const HOUR_MS = 3_600_000;
 export const BEIJING_TIMEZONE_HOURS = 8;
-const pad = (value: number) => String(value).padStart(2, '0');
+export const pad2 = (value: number) => String(value).padStart(2, '0');
 
 export function createUtcTimestamp(year: number, monthIndex: number, day = 1, hour = 0, minute = 0, second = 0) {
   const date = new Date(0);
@@ -36,6 +37,23 @@ export function getUtcDateParts(date: Date): CivilDateParts {
   return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate() };
 }
 
+/** 北京正午取样。只读日期，不能带入调用者的时、分、秒。 */
+export function beijingNoonForDate({ year, month, day }: CivilDateParts) {
+  return civilDateTimeToUtcTimestamp({ year, month, day, hour: 12 }, BEIJING_TIMEZONE_HOURS);
+}
+
+/** 生日按公历月日到达换岁。闰日生人在平年到 3 月 1 日才换岁，与月末截断法分开。 */
+export function civilBirthdayInYear({ month, day }: Pick<CivilDateParts, 'month' | 'day'>, year: number): CivilDateParts {
+  return month === 2 && day === 29 && daysInGregorianMonth(year, 2) !== 29
+    ? { year, month: 3, day: 1 } : { year, month, day };
+}
+
+export function completedCivilYears(birth: CivilDateParts, ref: CivilDateParts) {
+  const birthday = civilBirthdayInYear(birth, ref.year);
+  const before = ref.month < birthday.month || (ref.month === birthday.month && ref.day < birthday.day);
+  return ref.year - birth.year - Number(before);
+}
+
 export function getUtcDateTimeParts(date: Date): CivilDateTimeParts {
   return { ...getUtcDateParts(date), hour: date.getUTCHours(), minute: date.getUTCMinutes(), second: date.getUTCSeconds() };
 }
@@ -45,13 +63,16 @@ export function addCivilDays(value: CivilDateParts, days: number): CivilDatePart
   return getUtcDateParts(new Date(createUtcTimestamp(value.year, value.month - 1, value.day + days)));
 }
 
-/** 指定民用时辰在当天所占的小时区间，晚子时截于午夜。 */
-export function civilShichenHours(index?: number) {
-  if (index !== undefined && (!Number.isInteger(index) || index < 0 || index > 12)) throw inputError('出生时辰索引须在 0 至 12 之间。');
-  const startHour = index === undefined || index === 0 ? 0 : 2 * index - 1;
-  const endHour = index === undefined || index === 12 ? 24 : index === 0 ? 1 : startHour + 2;
-  return { startHour, endHour };
+/** 公历月份平移，目标月不存在原日时取该月末日。始终从原日期计算，避免连续平移累积误差。 */
+export function addCivilMonths(value: CivilDateParts, months: number): CivilDateParts {
+  const index = value.month - 1 + months;
+  const year = value.year + Math.floor(index / 12);
+  const month = ((index % 12) + 12) % 12 + 1;
+  if (!Number.isInteger(months) || year < 1 || year > 9999) throw new RangeError('公历日期超出支持的年份。');
+  return { year, month, day: Math.min(value.day, daysInGregorianMonth(year, month)) };
 }
+
+export { civilShichenHours } from './shichen';
 
 export function assertFixedTimezoneHours(value: number, label = 'timezone') {
   if (!Number.isFinite(value) || value < -12 || value > 14) throw inputError(`${label} 需在 UTC-12 到 UTC+14 之间。`);
@@ -60,7 +81,12 @@ export function assertFixedTimezoneHours(value: number, label = 'timezone') {
 export function formatFixedTimezoneOffset(value: number) {
   assertFixedTimezoneHours(value);
   const total = Math.round(Math.abs(value) * 3600), hours = Math.floor(total / 3600), minutes = Math.floor(total % 3600 / 60), seconds = total % 60;
-  return `${value >= 0 ? '+' : '-'}${pad(hours)}:${pad(minutes)}${seconds ? `:${pad(seconds)}` : ''}`;
+  return `${value >= 0 ? '+' : '-'}${pad2(hours)}:${pad2(minutes)}${seconds ? `:${pad2(seconds)}` : ''}`;
+}
+
+export function formatCompactUtcOffset(offset: number): string {
+  if (Number.isInteger(offset)) return `UTC${offset >= 0 ? '+' : ''}${offset}`;
+  return `UTC${formatFixedTimezoneOffset(offset)}`;
 }
 
 /** 从 ISO-8601 字符串末尾提取偏移小时（支持 ±HH:MM、±HHMM、±HH:MM:SS 与 Z）。 */
@@ -91,8 +117,24 @@ export function parseIsoTimestamp(value: string): number {
   return Number.isFinite(baseMs) ? baseMs - (sign === '+' ? offsetMs : -offsetMs) : NaN;
 }
 
+export function formatCivilDate(value: CivilDateParts) {
+  return `${String(value.year).padStart(4, '0')}-${pad2(value.month)}-${pad2(value.day)}`;
+}
+
 export function formatCivilDateTime(value: CivilDateTimeParts) {
-  return `${String(value.year).padStart(4, '0')}-${pad(value.month)}-${pad(value.day)}T${pad(value.hour)}:${pad(value.minute)}:${pad(value.second)}`;
+  return `${formatCivilDate(value)}T${pad2(value.hour)}:${pad2(value.minute)}:${pad2(value.second)}`;
+}
+
+/** 同一偏移下的半开候选段。只在两端都落在整分钟时省略秒。 */
+export function formatCandidateInterval(start: string, end: string) {
+  const precision = start.endsWith(':00') && end.endsWith(':00') ? 16 : 19;
+  const startTime = start.slice(11, precision) || '—';
+  const endClock = end.slice(11, precision) || '—';
+  const crossesDay = start.length === 19 && end.length === 19 && start.slice(0, 10) !== end.slice(0, 10);
+  const endTime = !crossesDay ? endClock : end.endsWith('00:00:00')
+    ? (precision === 16 ? '24:00' : '24:00:00')
+    : `次日${endClock}`;
+  return { startTime, endTime };
 }
 
 /** 返回公历指定年月的最大天数（外推格里历闰年规则）。 */
@@ -115,8 +157,8 @@ export function getCivilDateTimeAtFixedOffset(date: Date, timezone = BEIJING_TIM
   return getUtcDateTimeParts(new Date(shiftUtcTimestampByTimezone(date.getTime(), timezone)));
 }
 
-export function getBeijingYear(date = new Date()): number {
-  return getCivilDateTimeAtFixedOffset(date, BEIJING_TIMEZONE_HOURS).year;
+export function getBeijingYear(date: Date | number = new Date()): number {
+  return getCivilDateTimeAtFixedOffset(typeof date === 'number' ? new Date(date) : date).year;
 }
 
 export function formatBeijingDateTime(date: Date): string {
@@ -130,15 +172,17 @@ export function formatPromptInstant(
 ): string {
   const date = isoOrDate instanceof Date ? isoOrDate : new Date(parseIsoTimestamp(isoOrDate));
   if (Number.isNaN(date.getTime())) return String(isoOrDate);
-  const isNonBeijing = (opts?.timezone !== undefined && opts.timezone !== BEIJING_TIMEZONE_HOURS)
-    || (opts?.timeZoneId !== undefined && opts.timeZoneId !== 'Asia/Shanghai');
-  if (isNonBeijing) {
-    if (opts?.timezone !== undefined) {
-      const tz = opts.timeZoneId ?? `UTC${formatFixedTimezoneOffset(opts.timezone)}`;
-      return `${formatCivilDateTime(getCivilDateTimeAtFixedOffset(date, opts.timezone)).replace('T', ' ')}（${tz}）`;
+  const timeZoneId = opts?.timeZoneId?.trim();
+  if (timeZoneId) {
+    const offset = getHistoricalTimezoneOffsetAt(date, timeZoneId);
+    if (timeZoneId === 'Asia/Shanghai' && offset === BEIJING_TIMEZONE_HOURS) {
+      return `北京时间 ${formatBeijingDateTime(date)}`;
     }
-    const utc = date.toISOString().replace('T', ' ').replace(/\.\d+Z$/u, '');
-    return opts?.timeZoneId ? `${utc} UTC（${opts.timeZoneId}）` : `${utc} UTC`;
+    return `${formatCivilDateTime(getCivilDateTimeAtFixedOffset(date, offset)).replace('T', ' ')}（${timeZoneId}）`;
+  }
+  if (opts?.timezone !== undefined && opts.timezone !== BEIJING_TIMEZONE_HOURS) {
+    const tz = `UTC${formatFixedTimezoneOffset(opts.timezone)}`;
+    return `${formatCivilDateTime(getCivilDateTimeAtFixedOffset(date, opts.timezone)).replace('T', ' ')}（${tz}）`;
   }
   return `北京时间 ${formatBeijingDateTime(date)}`;
 }

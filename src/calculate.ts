@@ -4,6 +4,7 @@ import { unsupportedMethod } from './core/domain-error-base';
 import { normalizeOutputLanguage } from './core/output-language';
 import { finalizeMethodPrompt } from './prompt/prompt-finalize';
 import type { PromptMeta } from './prompt/prompt-meta';
+import { isRebuildMethod } from './core/method-capabilities';
 import { inputSchemas, methodIds, type Method } from './schemas/index';
 import type { RuntimeContext } from './core/runtime-context';
 import { savePointSnapshotTime } from './prompt/reprompt/snapshot-verifier';
@@ -25,7 +26,11 @@ function lazyCalculator<I, M, R>(
   run: (module: M, input: I, now: string, context?: RuntimeContext, options?: FortuneTimingOptions) => R,
 ) {
   return Object.assign(
-    async (input: I, now: string, context?: RuntimeContext, options?: FortuneTimingOptions) => run(await load(), input, now, context, options),
+    async (input: I, now: string, context?: RuntimeContext, options?: FortuneTimingOptions) => {
+      const module = await load();
+      context?.signal?.throwIfAborted();
+      return run(module, input, now, context, options);
+    },
     { preload: load },
   );
 }
@@ -46,7 +51,8 @@ const calculators = {
   'bazi-reverse': lazyCalculator(() => import('./systems/bazi-reverse'), (module, input) => module.baziReverse(input)),
   tarot: lazyCalculator(() => import('./systems/tarot'), (module, input, now) => module.calculateTarot(input, now)),
   lenormand: lazyCalculator(() => import('./systems/lenormand'), (module, input, now) => module.calculateLenormand(input, now)),
-  xiaoliuren: lazyCalculator(() => import('./systems/xiaoliuren'), (module, input, now) => module.calculateXiaoliuren(input, now)),
+  xiaoliuren: lazyCalculator(() => import('./systems/xiaoliuren'), async (module, input, now) =>
+    input.range ? (await import('./systems/xiaoliuren-range')).calculateXiaoliurenRange(input, now) : module.calculateXiaoliuren(input, now)),
   ssgw: lazyCalculator(() => import('./systems/ssgw'), (module, input, now, context) => module.calculateSsgw(input, now, undefined, context?.staticDataset)),
   'sanshan-shengbei': lazyCalculator(() => import('./systems/sanshan-shengbei'), (module, input, now) => module.calculateSanshanShengbei(input, now)),
   zhuge: lazyCalculator(() => import('./systems/zhuge'), (module, input, now, context) => module.calculateZhuge(input, now, undefined, context?.staticDataset)),
@@ -69,7 +75,7 @@ const calculators = {
   qimen: lazyCalculator(() => import('./systems/qimen'), (module, input, now) => module.qimen(input, now)),
   'qimen-lifetime': lazyCalculator(() => import('./systems/qimen-lifetime'), (module, input, now, _context, options) => module.qimenLifetime(input, now, options)),
   'bazi': lazyCalculator(() => import('./systems/bazi'), (module, input, now, context, options) => module.baziIndependent(input, context, now, options)),
-  'bazi-synastry': lazyCalculator(() => import('./systems/bazi-synastry'), (module, input, _now, context) => module.baziSynastryIndependent(input, context)),
+  'bazi-synastry': lazyCalculator(() => import('./systems/bazi-synastry'), (module, input, now, context) => module.baziSynastryIndependent(input, context, now)),
   bazhai: lazyCalculator(() => import('./systems/bazhai'), (module, input) => module.bazhai(input)),
   xuankong: lazyCalculator(() => import('./systems/xuankong'), (module, input) => module.xuankong(input)),
   residential: lazyCalculator(() => import('./systems/residential'), (module, input) => module.residential(input)),
@@ -77,10 +83,10 @@ const calculators = {
   qizheng: lazyCalculator(() => import('./systems/qizheng'), (module, input, now, context, options) => module.qizheng({ ...input, currentTime: now }, context, options)),
   'qizheng-range': lazyCalculator(() => import('./systems/qizheng-range'), (module, input, now, context, options) => module.qizhengRange({ ...input, currentTime: now }, context, options)),
   'ziwei': lazyCalculator(() => import('./systems/ziwei'), (module, input, now, _context, options) => module.ziweiIndependent(input, now, options)),
-  'ziwei-synastry': lazyCalculator(() => import('./systems/ziwei-synastry'), (module, input, _now, context) => module.ziweiSynastryIndependent(input, context)),
-  'bazi-ziwei': lazyCalculator(() => import('./systems/bazi-ziwei'), (module, input, _now, context) => module.baziZiweiIndependent(input, context)),
+  'ziwei-synastry': lazyCalculator(() => import('./systems/ziwei-synastry'), (module, input, now, context) => module.ziweiSynastryIndependent(input, context, now)),
+  'bazi-ziwei': lazyCalculator(() => import('./systems/bazi-ziwei'), (module, input, now, context) => module.baziZiweiIndependent(input, context, now)),
   'astrolabe': lazyCalculator(() => import('./systems/astrolabe'), (module, input, now, context, options) => module.astrolabeIndependent({ ...input, currentTime: now }, context, options)),
-  'astrolabe-synastry': lazyCalculator(() => import('./systems/astrolabe-synastry'), (module, input, _now, context) => module.astrolabeSynastryIndependent(input, context)),
+  'astrolabe-synastry': lazyCalculator(() => import('./systems/astrolabe-synastry'), (module, input, now, context) => module.astrolabeSynastryIndependent(input, context, now)),
   'astrolabe-range': lazyCalculator(() => import('./systems/astrolabe-range'), (module, input, now, context, options) => module.astrolabeRange({ ...input, currentTime: now }, context, options)),
   vedic: lazyCalculator(() => import('./systems/vedic'), (module, input, now) => module.vedic(input, now)),
   suyao: lazyCalculator(() => import('./systems/suyao'), (module, input, now) => module.suyao(input, now)),
@@ -96,6 +102,7 @@ export function preloadMethodCalculator(method: Method): Promise<unknown> {
 }
 
 type Calculation = Awaited<ReturnType<(typeof calculators)[Method]>>;
+type ValidatedInput<M extends Method = Method> = z.output<(typeof inputSchemas)[M]>;
 
 /** 48 项术数排盘返回完整信封类型映射（仅编译期类型推导，零运行时代价）。 */
 export type MethodCalculationMap = {
@@ -107,8 +114,24 @@ export type MethodDataMap = {
   [M in Method]: MethodCalculationMap[M] extends { data: infer D } ? D : MethodCalculationMap[M];
 };
 
-export async function calculate(method: Method, value: unknown, context?: RuntimeContext, options?: FortuneTimingOptions) {
-  return calculateResult(method, value, context, true, { timingMode: resolveFortuneTimingMode(options?.timingMode) });
+// promptMeta 仅供内部渲染。公开结果保留对应术数的盘面、摘要和预览字段。
+type CalculationResult<M extends Method> = CompactableCalculationResult
+  & Omit<MethodCalculationMap[M], 'prompt' | 'promptMeta'>
+  & { method: M };
+
+export async function calculate<M extends Method>(method: M, value: unknown, context?: RuntimeContext, options?: FortuneTimingOptions) {
+  const timingMode = resolveFortuneTimingMode(options?.timingMode);
+  if (!methodIds.includes(method)) throw unsupportedMethod(`暂不支持术数：${method}`);
+  const result = await calculateResult(method, inputSchemas[method].parse(value), context, true, { timingMode });
+  if (isRebuildMethod(method) && isRemoteSnapshotContext(context)) {
+    recordFreshRemoteSnapshot(result, context, method === 'minglu' && timingMode !== 'auto' ? timingMode : undefined);
+  }
+  return result;
+}
+
+/** Internal entry for inputs parsed by the service or the rebuild recipe verifier. */
+export function calculateValidated<M extends Method>(method: M, input: ValidatedInput<NoInfer<M>>, context?: RuntimeContext, options?: FortuneTimingOptions) {
+  return calculateResult(method, input, context, true, { timingMode: resolveFortuneTimingMode(options?.timingMode) });
 }
 
 const rawCandidatePromptMeta = new WeakMap<object, PromptMeta>();
@@ -126,12 +149,10 @@ function extractNestedCandidatePromptMeta(data: unknown): PromptMeta | undefined
 
 function calculateRandomCandidate(method: RandomDivinationMethod, value: unknown, context?: RuntimeContext): ReturnType<RandomDivinationExecutor> {
   // Every random candidate returns a raw prompt with text.
-  return calculateResult(method, value, context, false) as ReturnType<RandomDivinationExecutor>;
+  return calculateResult(method, inputSchemas[method].parse(value), context, false) as ReturnType<RandomDivinationExecutor>;
 }
 
-async function calculateResult(method: Method, value: unknown, context: RuntimeContext | undefined, finalize: boolean, options?: FortuneTimingOptions) {
-  if (!methodIds.includes(method)) throw unsupportedMethod(`暂不支持术数：${method}`);
-  const input = inputSchemas[method].parse(value);
+async function calculateResult<M extends Method>(method: M, input: ValidatedInput, context: RuntimeContext | undefined, finalize: boolean, options?: FortuneTimingOptions) {
   const currentTime = input.currentTime ?? new Date().toISOString();
   const rawOutputLanguage = 'outputLanguage' in input && typeof input.outputLanguage === 'string'
     ? input.outputLanguage
@@ -144,9 +165,10 @@ async function calculateResult(method: Method, value: unknown, context: RuntimeC
       })()
     : input;
   const savedOptions = 'prompt' in calcInput && calcInput.prompt !== undefined ? { promptOptions: calcInput.prompt } : {};
-  // 键和输入来自同一次 schema 查找；类型系统无法将动态索引关联到对应输入。
+  // Each entry point pairs the parsed input with its method; the dynamic lookup cannot express that relation.
   const calculator = calculators[method] as Calculator<typeof input, Calculation>;
   const rawResult = await calculator(calcInput, currentTime, context, options);
+  context?.signal?.throwIfAborted();
   let explicitPromptMeta: PromptMeta | undefined;
   let result = rawResult;
   if ('promptMeta' in rawResult) {
@@ -172,7 +194,6 @@ async function calculateResult(method: Method, value: unknown, context: RuntimeC
             question,
             inputSource: calcInput,
             selectedMethod,
-            referenceFallbackTime: currentTime,
             promptOptions: rawPromptInput,
             outputLanguage: requestedOutputLanguage,
             ...(effectivePromptMeta !== undefined ? { promptMeta: effectivePromptMeta } : {}),
@@ -190,11 +211,5 @@ async function calculateResult(method: Method, value: unknown, context: RuntimeC
     ...savedOptions,
     ...(requestedOutputLanguage ? { outputLanguage: requestedOutputLanguage } : {}),
   };
-  if (finalize && (method === 'bazi-ziwei' || method === 'minglu') && isRemoteSnapshotContext(context)) {
-    const timingMode = method === 'minglu' && options?.timingMode && options.timingMode !== 'auto'
-      ? options.timingMode
-      : undefined;
-    recordFreshRemoteSnapshot(response as typeof response & CompactableCalculationResult, context, timingMode);
-  }
-  return response as typeof response & CompactableCalculationResult;
+  return response as CalculationResult<M>;
 }

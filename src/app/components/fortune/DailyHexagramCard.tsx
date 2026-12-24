@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isMovingYao, isYangYao } from '../../../systems/shared/hexagram-lines';
 import { runCalculateInBackground } from '../../../workers/calc-runner';
 import { resolveDailyHexagramGuidance } from '../../../systems/daily-hexagram-guidance';
 import { distillPromptForUser } from '../../../prompt/prompt-profile';
@@ -22,8 +23,8 @@ function HexagramGlyph({ yaoArray, muted = false }: { yaoArray?: readonly number
   const lines = yaoArray?.length === 6 ? [...yaoArray].reverse() : [7, 8, 7, 8, 7, 8];
   return <div aria-hidden="true" className={cn('grid w-14.5 gap-1.25 py-0.5', muted && 'opacity-35')}>
     {lines.map((value, index) => {
-      const yang = value === 7 || value === 9;
-      const moving = !muted && (value === 6 || value === 9);
+      const yang = isYangYao(value);
+      const moving = !muted && isMovingYao(value);
       return <div key={index} className="relative flex h-1.25 items-center gap-2">
         {Array.from({ length: yang ? 1 : 2 }, (_, part) => <span key={part}
           className={cn('h-full flex-1 rounded-xs', moving ? 'bg-primary-strong' : 'bg-foreground')} />)}
@@ -173,7 +174,7 @@ export function DailyHexagramCard({ todayStr, todayLabel, onHexagramChange }: Da
       : null;
 
   const guidance = resolvedOriginal?.guidance;
-  return <Card data-testid="daily-hexagram-card" className="grid gap-3 p-4 sm:p-5">
+  return <Card data-testid="daily-hexagram-card" className="@container grid gap-3 p-4 sm:p-5">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap items-center gap-2">
         <strong className="text-[15px] font-semibold tracking-[-0.015em] text-foreground">每日一卦</strong>
@@ -198,7 +199,7 @@ export function DailyHexagramCard({ todayStr, todayLabel, onHexagramChange }: Da
         <p className="m-0 text-xs font-medium text-content-secondary">
           {resolvedChanged ? `眼下「${guidance.theme}」 → 后续「${resolvedChanged.guidance.theme}」` : '基调稳固，今天守住这一条心法即可'}
         </p>
-        <div className="grid gap-2 text-xs sm:grid-cols-2">
+        <div className="grid gap-2 text-xs @[420px]:grid-cols-2">
           {[
             { label: '心态', text: guidance.mindset, color: 'bg-ring-soft text-primary-deep' },
             { label: '分寸', text: guidance.stance, color: 'bg-muted text-content-secondary' },

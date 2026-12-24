@@ -1,7 +1,6 @@
 import rawCatalog from './prompt-catalog.json';
 
 export type CatalogSubtopic = { id: string; label: string };
-export type CatalogSchool = { label: string; category: string };
 
 type RawCatalog = typeof rawCatalog;
 export type PromptCatalogMethod = keyof RawCatalog['methods'];
@@ -43,3 +42,9 @@ export const PROMPT_CATALOG = Object.fromEntries(
     ];
   }),
 ) as unknown as PromptCatalog;
+
+export function catalogSubtopic(method: PromptCatalogMethod, topicId: string | undefined, subtopicId: string) {
+  const topics = PROMPT_CATALOG[method].subtopics;
+  return topicId && Object.hasOwn(topics, topicId)
+    ? topics[topicId]?.find(item => item.id === subtopicId) : undefined;
+}

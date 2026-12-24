@@ -1,108 +1,32 @@
-import referenceData from './data/chart-data.json';
 // 六爻排盘：起卦结果和历法是输入，证据由调用方独立生成。
-import type { LiuyaoData, LiuyaoGuaShenMatch } from './types';
-export type { LiuyaoFanFuKind, LiuyaoFanFuRelationItem, LiuyaoFanFuRelations, LiuyaoFanFuScope } from './types';
+import type { LiuyaoData } from './types';
 import { trueSolarTime } from '../astronomy/true-solar';
-import { getTrueSolarDayHour, projectTrueSolarClock } from '../shared/divination-clock';
+import { projectTrueSolarClock } from '../shared/divination-clock';
+import { getCivilDateTimeAtFixedOffset } from '../shared/civil-time';
+import { fromBottomUpLines, isMovingYao, isYangYao, mutualLines } from '../shared/hexagram-lines';
 import { resolveLiuyaoZiHourMode } from '../defaults';
 import { getDivinationTime, getVoidBranches } from '../calendar';
+import { civilDayGanZhi, dayHourFromCivilDay } from '../shared/day-cycle';
 import { castLiuyao } from './cast';
-import { getSixAnimals, isSheng, isKe, isLiuhe, isLiuhai, isSanxing, getSanxingType, getSeasonState, isLiuchong } from './relations';
+import { getSixAnimals, isLiuhe, isLiuhai, isSanxing, getSanxingType, getSeasonState, isLiuchong } from './relations';
 import { getShiErGong } from './life-stage';
-import {
-  collectLiuyaoInHexagramSanhe,
-  getLiuyaoSanheWithTriggerFromEntries,
-} from './sanhe';
-import { getPrimaryLiuyaoChangeRelation, getLiuyaoChangeDirection, getLiuyaoChangeRelations } from './change';
-import { matchRules } from '../shared/declarative';
-import { isEffectiveLiuyaoMover, isLiuyaoHiddenMove, voidCanRise } from './line-strength';
-import {
-  collectSanxingInBranches, findPalace, getLiuyaoFanFuRelations, getLiuyaoHexagramRelations,
-  getNaJiaAndLiuQin, getLiuyaoPalaceStage, getSpecialPattern, hexagramsByBinary, palaceHexagrams, worldByStage,
-} from './hexagram';
+import { collectLiuyaoInHexagramSanhe, collectLiuyaoPendingSanhe, getLiuyaoSanheWithTriggerFromEntries } from './sanhe';
+import { getLiuyaoChangeDirection, getLiuyaoChangeRelations } from './change';
+import { isEffectiveLiuyaoMover, resolveLiuyaoStageEffects } from './line-strength';
+import { collectSanxingInBranches, eightPalacePlacement, getLiuyaoFanFuRelations, getLiuyaoHexagramRelations, getNaJiaAndLiuQin, getSpecialPattern, hexagramsByBinary } from './hexagram';
+import { buildHiddenSpirits, findLiuyaoGuaShenMatches, getLiuyaoGuaShenBranch } from './gua-shen-and-hidden-spirits';
+export type { LiuyaoFanFuKind, LiuyaoFanFuRelationItem, LiuyaoFanFuRelations, LiuyaoFanFuScope } from './types';
 export {
   collectSanxingInBranches, getLiuyaoFanFuRelations, getLiuyaoHexagramRelation, getLiuyaoHexagramRelations,
   getLiuyaoPalaceStage, getSpecialPattern, type LiuyaoHexagramRelation, type LiuyaoPalaceStage,
 } from './hexagram';
 
-const GUA_SHEN_BRANCHES = referenceData.GUA_SHEN_BRANCHES;
-
-export function getLiuyaoGuaShenBranch(shiPosition: number, shiYaoIsYang: boolean): string {
-  if (!Number.isInteger(shiPosition) || shiPosition < 1 || shiPosition > 6) {
-    throw new Error(`六爻世爻位置无效：${shiPosition}`);
-  }
-  if (typeof shiYaoIsYang !== 'boolean') throw new Error('六爻世爻阴阳标记必须是布尔值');
-  const branch = (shiYaoIsYang ? GUA_SHEN_BRANCHES.yang : GUA_SHEN_BRANCHES.yin)[shiPosition - 1];
-  if (!branch) throw new Error(`六爻月卦身资料缺失：世爻${shiPosition}，${shiYaoIsYang ? '阳' : '阴'}`);
-  return branch;
-}
-
-export function findLiuyaoGuaShenMatches(
-  lines: LiuyaoData['yaosDetail'], branch: string,
-): LiuyaoGuaShenMatch[] {
-  return lines
-    .filter((line) => line.najiaDizhi === branch)
-    .map(({ position, sixRelative }) => ({ branch, position, sixRelative }));
-}
+export { evaluateLiuyaoHiddenSpiritInteraction, findLiuyaoGuaShenMatches, getLiuyaoGuaShenBranch } from './gua-shen-and-hidden-spirits';
 
 export {
   classifyLiuyaoVoidStatus, evaluateLiuyaoMonthBreakStatus, isLiuyaoHiddenMove,
   type LiuyaoVoidAssessment, type LiuyaoMonthBreakAssessment,
 } from './line-strength';
-type Line = LiuyaoData['yaosDetail'][number];
-
-/**
- * 记录飞伏生克与空破条件（依据《增删卜易·飞伏神章》与《卜筮正宗》）。
- * 当前参数不足以完成出伏或成败判定，因此只返回条件事实及所需的后续核验。
- */
-export function evaluateLiuyaoHiddenSpiritInteraction(params: {
-  hiddenWuxing: string;
-  hiddenVoid: boolean;
-  flyingWuxing: string;
-  flyingDizhi: string;
-  flyingVoid: boolean;
-  monthBranch?: string;
-}): string {
-  const { hiddenWuxing, hiddenVoid, flyingWuxing, flyingDizhi, flyingVoid, monthBranch } = params;
-  const text = referenceData.hiddenSpiritInteraction;
-  const conditions = matchRules(params, [
-    { when: () => hiddenVoid, produce: text.hiddenVoid },
-    { when: () => flyingVoid, produce: text.flyingVoid },
-    { when: () => Boolean(monthBranch && isLiuchong(flyingDizhi, monthBranch)), produce: text.flyingMonthBroken },
-  ]);
-  const relation = [
-    [isSheng(flyingWuxing, hiddenWuxing), text.flyingGenerates],
-    [isKe(hiddenWuxing, flyingWuxing), text.hiddenControls],
-    [isKe(flyingWuxing, hiddenWuxing), text.flyingControls],
-    [isSheng(hiddenWuxing, flyingWuxing), text.hiddenGenerates],
-    [hiddenWuxing === flyingWuxing, text.equal],
-  ].find(([matches]) => matches)?.[1] ?? text.noRelation;
-  return [...conditions, relation, text.review].join('；');
-}
-
-type LineIdentity = Pick<Line, 'position' | 'sixRelative' | 'najiaDizhi' | 'wuxing'>;
-
-function buildHiddenSpirits(
-  originalName: string, palace: LiuyaoData['palace'],
-  yaosDetail: readonly Line[], voidBranches: string[], monthBranch: string,
-) {
-  const home = palaceHexagrams[palace.name]?.[0];
-  if (!home || home === originalName) return [];
-  const appeared = new Set(yaosDetail.map(({ sixRelative }) => sixRelative));
-  return getNaJiaAndLiuQin(home, palace).flatMap(({ liuqin, dizhi, wuxing }, index) => {
-    if (appeared.has(liuqin)) return [];
-    const { position, sixRelative, najiaDizhi, wuxing: flyingWuxing } = yaosDetail[index];
-    const underYao: LineIdentity = { position, sixRelative, najiaDizhi, wuxing: flyingWuxing };
-    const isVoid = voidBranches.includes(dizhi);
-    return [{
-      sixRelative: liuqin, position: index + 1, najiaDizhi: dizhi, wuxing, isVoid, underYao,
-      interactionEffect: evaluateLiuyaoHiddenSpiritInteraction({
-        hiddenWuxing: wuxing, hiddenVoid: isVoid, flyingWuxing, flyingDizhi: najiaDizhi,
-        flyingVoid: voidBranches.includes(najiaDizhi), monthBranch,
-      }),
-    }];
-  });
-}
 
 /**
  * 生成一个代表世应位置的字符串数组
@@ -116,29 +40,7 @@ function getWorldAndResponseArray(shiYing: { shi: number; ying: number }): strin
   return result;
 }
 
-function toHexagramBinary(yaos: string[]): string {
-  if (yaos.length !== 6) throw new Error(`六爻卦象必须恰好包含 6 爻，实际 ${yaos.length} 爻。`);
-  if (!yaos.every((yao) => yao === '阳' || yao === '阴')) throw new Error('六爻卦象只能包含阴爻或阳爻。');
-  const lines = yaos.map((yao) => (yao === '阳' ? '1' : '0'));
-  // 六十四卦编码按“上卦、下卦”，每个经卦内部仍按初爻到三爻排列。
-  return [...lines.slice(3, 6), ...lines.slice(0, 3)].join('');
-}
-
-export type LiuyaoHiddenMoveBasis =
-  | { kind: '月令旺相'; seasonState: '旺' | '相' }
-  | { kind: '旬空冲起' }
-  | { kind: '明动生扶'; positions: number[] };
-
-declare const chartBrand: unique symbol;
-export type LiuyaoChart = Omit<LiuyaoData, 'yaosDetail'> & {
-  readonly [chartBrand]: true;
-  readonly guaShenAll: readonly LiuyaoGuaShenMatch[];
-  readonly guaShenBranch: string;
-  yaosDetail: Array<LiuyaoData['yaosDetail'][number] & {
-    changeCombination?: '合中带克';
-    hiddenMoveBasis?: LiuyaoHiddenMoveBasis[];
-  }>;
-};
+export type LiuyaoChart = LiuyaoData;
 
 export type LiuyaoZiHourMode = '23:00' | '00:00';
 
@@ -154,21 +56,22 @@ export function generateLiuyaoChart(
     timeOptions?.timeStandard === 'true-solar' && timeOptions.longitude !== undefined;
   const correction = useTrueSolar ? trueSolarTime(date, timeOptions.longitude!) : undefined;
   const { ganzhi: actualGanzhi, timestamp } = getDivinationTime(date, timezoneOffsetMinutes);
-  const local = new Date(timestamp + timezoneOffsetMinutes * 60_000);
+  const local = correction
+    ? projectTrueSolarClock(timestamp, correction.longitude, correction.equationOfTimeMinutes)
+    : getCivilDateTimeAtFixedOffset(date, timezoneOffsetMinutes / 60);
+  const lateZi = ziHourMode === '00:00' && local.hour === 23;
   let ganzhi = actualGanzhi;
-  if (correction) {
-    ganzhi = { ...actualGanzhi, ...getTrueSolarDayHour(projectTrueSolarClock(timestamp, correction.longitude, correction.equationOfTimeMinutes), ziHourMode) };
-  } else if (ziHourMode === '00:00' && local.getUTCHours() === 23) {
-    ganzhi = { ...actualGanzhi, day: getDivinationTime(new Date(timestamp - 2 * 3_600_000), timezoneOffsetMinutes).ganzhi.day };
+  if (correction || lateZi) {
+    // 六爻的零点换日约定以盘上日干起时。真太阳时只改变钟表，不切换五鼠遁取日。
+    ganzhi = { ...actualGanzhi, ...dayHourFromCivilDay(civilDayGanZhi(local), local.hour, ziHourMode, 'current-day') };
   }
   const rawYaos = cast.yaos;
-  const mainYaos = rawYaos.map((yao) => (yao === 7 || yao === 9 ? '阳' : '阴'));
-  const changedYaos = rawYaos.map((yao, index) => yao === 6 ? '阳' : yao === 9 ? '阴' : mainYaos[index]);
-
-  const mainBinary = toHexagramBinary(mainYaos);
-  const changedBinary = toHexagramBinary(changedYaos);
-
-  const interBinary = toHexagramBinary([...mainYaos.slice(1, 4), ...mainYaos.slice(2, 5)]);
+  if (rawYaos.length !== 6) throw new Error(`六爻卦象必须恰好包含 6 爻，实际 ${rawYaos.length} 爻。`);
+  const mainLines = rawYaos.map(value => Number(isYangYao(value)));
+  const changedLines = mainLines.map((line, i) => isMovingYao(rawYaos[i]) ? 1 - line : line);
+  const mainBinary = fromBottomUpLines(mainLines);
+  const changedBinary = fromBottomUpLines(changedLines);
+  const interBinary = fromBottomUpLines(mutualLines(mainLines));
 
   const mainHexagram = hexagramsByBinary.get(mainBinary);
   const changedHexagram = hexagramsByBinary.get(changedBinary);
@@ -182,19 +85,15 @@ export function generateLiuyaoChart(
   const dayBranch = ganzhi.day.substring(1);
   const monthBranch = ganzhi.month.substring(1);
   const animals = getSixAnimals(dayGan);
-  const palace = findPalace(mainHexagram.name);
+  const { palace, palaceStage, shiYing } = eightPalacePlacement(mainHexagram.name);
   const yaosInfo = getNaJiaAndLiuQin(mainHexagram.name, palace);
-  const palaceStage = getLiuyaoPalaceStage(mainHexagram.name, palace.name);
-  const shi = worldByStage[palaceStage];
-  const shiYing = { shi, ying: shi > 3 ? shi - 3 : shi + 3 };
   const voids = getVoidBranches(ganzhi.day);
 
   // 变爻六亲仍以主卦的宫位五行为“我”。
   const changedYaosInfo = getNaJiaAndLiuQin(changedHexagram.name, palace);
-  const isMoving = (yao: number) => yao === 6 || yao === 9;
   const changeType = (yao: number) => yao === 6 ? '老阴' : yao === 9 ? '老阳' : '静爻';
 
-  const changingYaosResult = rawYaos.flatMap((yao, index) => isMoving(yao)
+  const changingYaosResult = rawYaos.flatMap((yao, index) => isMovingYao(yao)
     ? [{ position: index + 1, isChanging: true, type: changeType(yao) }] : []);
   const { specialPattern, specialAdvice, isChaotic, chaoticReason } =
     getSpecialPattern(changingYaosResult.length, mainHexagram.name);
@@ -204,19 +103,13 @@ export function generateLiuyaoChart(
   const fanfuRelations = getLiuyaoFanFuRelations(...relationInput);
 
   const movingBranches = changingYaosResult.map(({ position }) => ({ position, branch: yaosInfo[position - 1].dizhi }));
-  const lineStates = yaosInfo.map((info, index) => {
-    const isChanging = isMoving(rawYaos[index]);
+  const yaosDetail: LiuyaoChart['yaosDetail'] = yaosInfo.map((info, index) => {
+    const isChanging = isMovingYao(rawYaos[index]);
     const changedInfo = isChanging ? changedYaosInfo[index] : null;
     const seasonState = getSeasonState(info.wuxing, monthBranch);
     const changeRelations = changedInfo
       ? getLiuyaoChangeRelations(info.wuxing, changedInfo.wuxing, info.dizhi, changedInfo.dizhi, voids.includes(changedInfo.dizhi))
       : [];
-    const canSupport = isEffectiveLiuyaoMover({ isChanging, seasonState, changeRelations });
-    return { isChanging, changedInfo, seasonState, changeRelations, canSupport };
-  });
-
-  const yaosDetail: LiuyaoChart['yaosDetail'] = yaosInfo.map((info, index) => {
-    const { isChanging, changedInfo, seasonState, changeRelations } = lineStates[index];
     const isDayClashFlag = isLiuchong(info.dizhi, dayBranch);
     const isMonthBreakFlag = isLiuchong(info.dizhi, monthBranch);
     const changeDirection = changedInfo
@@ -224,26 +117,6 @@ export function generateLiuyaoChart(
       : null;
 
     const isVoid = voids.includes(info.dizhi);
-    const supportingPositions = !isChanging && isDayClashFlag && !isMonthBreakFlag
-      ? yaosInfo.flatMap((other, otherIndex) => lineStates[otherIndex].canSupport && isSheng(other.wuxing, info.wuxing) ? [otherIndex + 1] : [])
-      : [];
-    // 动爻逢日冲另属“动散章”，原文强调不能见冲即断散，因此只记录日辰冲动事实。
-    const isHiddenMove = isLiuyaoHiddenMove(
-      info.dizhi,
-      monthBranch,
-      dayBranch,
-      isChanging,
-      isVoid,
-      supportingPositions.length > 0,
-    );
-    const hiddenMoveBasis: LiuyaoHiddenMoveBasis[] = [];
-    if (isHiddenMove) {
-      if (seasonState === '旺' || seasonState === '相') hiddenMoveBasis.push({ kind: '月令旺相', seasonState });
-      if (isVoid && voidCanRise(info.wuxing, dayBranch, monthBranch)) hiddenMoveBasis.push({ kind: '旬空冲起' });
-      if (supportingPositions.length) hiddenMoveBasis.push({ kind: '明动生扶', positions: supportingPositions });
-    }
-    const isDayBreakFlag = !isChanging && isDayClashFlag && !isHiddenMove;
-    const changeRelation = getPrimaryLiuyaoChangeRelation(changeRelations);
     const dayLifeStage = getShiErGong(info.wuxing, dayBranch);
     // 动爻对本爻的生旺墓绝须来自另一爻；本爻自身的十二长生已由 shiErGong 单独记录。
     const movingLifeStages = movingBranches
@@ -254,9 +127,7 @@ export function generateLiuyaoChart(
         stage: getShiErGong(info.wuxing, branch),
       }));
     const changedLifeStage = changedInfo ? getShiErGong(info.wuxing, changedInfo.dizhi) : undefined;
-    const isDongMu = movingLifeStages.some(({ stage }) => stage === '墓');
-    const isHuaMu = changedLifeStage === '墓';
-    const isRiMuFlag = dayLifeStage === '墓';
+    const isRiMuFlag = dayLifeStage === '墓' && info.wuxing !== '土';
 
     const liuhePartner = [dayBranch, monthBranch].find((branch) => isLiuhe(info.dizhi, branch));
     const yaoSanxing = [dayBranch, monthBranch].some((branch) =>
@@ -265,7 +136,7 @@ export function generateLiuyaoChart(
     const line: LiuyaoChart['yaosDetail'][number] = {
       position: index + 1,
       rawValue: rawYaos[index],
-      yaoType: mainYaos[index] as '阳' | '阴',
+      yaoType: mainLines[index] ? '阳' : '阴',
       isChanging,
       changeType: changeType(rawYaos[index]),
       sixGod: animals[index],
@@ -276,14 +147,13 @@ export function generateLiuyaoChart(
       isResponse: shiYing.ying === index + 1,
       isVoid,
       isDayClash: isDayClashFlag,
-      isDayBreak: isDayBreakFlag,
+      // 先列日冲事实。暗动、日破须等其余明动爻和生墓关系齐备。
+      isDayBreak: false,
       isMonthBreak: isMonthBreakFlag,
-      isHiddenMove,
+      isHiddenMove: false,
       seasonState,
       changeDirection,
-      changeRelation,
-      // 旧调用方的盘型保留原关系类型，完整数组保留新增的回头合。
-      changeRelations: changeRelations as LiuyaoData['yaosDetail'][number]['changeRelations'],
+      changeRelations,
       ...(changeRelations.includes('回头合') && changeRelations.includes('回头克') ? { changeCombination: '合中带克' as const } : {}),
       // 新增长支关系检测（临月建或日辰得令时不误标自刑）
       isSanxing: yaoSanxing,
@@ -291,54 +161,50 @@ export function generateLiuyaoChart(
       isLiuhe: liuhePartner !== undefined,
       liuhePartner,
       isLiuhai: isLiuhai(info.dizhi, dayBranch) || isLiuhai(info.dizhi, monthBranch),
-      isRuMu: isRiMuFlag || isDongMu || isHuaMu,
       dayLifeStage,
       movingLifeStages,
       changedLifeStage,
-      isDongMu,
-      isHuaMu,
+      isHuaMu: false,
       shiErGong: getShiErGong(info.wuxing, info.dizhi),
       isRiMu: isRiMuFlag,
       changedYao: changedInfo ? { ...changedInfo, isVoid: voids.includes(changedInfo.dizhi) } : null,
     };
-    // Keep the saved chart shape stable. The evidence payload serializes this derived basis.
-    if (hiddenMoveBasis.length) Object.defineProperty(line, 'hiddenMoveBasis', { value: hiddenMoveBasis });
     return line;
   });
+  resolveLiuyaoStageEffects(yaosDetail, monthBranch, dayBranch);
   const hiddenSpirits = buildHiddenSpirits(mainHexagram.name, palace, yaosDetail, voids, monthBranch);
 
   // 三合局取有力明动、暗动及变爻，且须至少两处不同爻位参与。
   const yaoBranches = yaosInfo.map((i) => i.dizhi);
-  const sanheYaos = yaosDetail.filter((yao, index) => lineStates[index].canSupport || yao.isHiddenMove);
+  const sanheYaos = yaosDetail.filter(isEffectiveLiuyaoMover);
   const sanheEntries = sanheYaos.map((yao) => ({
     position: yao.position, branch: yao.najiaDizhi, isChanging: yao.isChanging,
     isVoid: yao.isVoid, isBroken: yao.isMonthBreak || yao.isDayBreak, isTomb: yao.isRuMu,
     isExternalTomb: yao.isRiMu || yao.isHuaMu,
-    dongMuPositions: (yao.movingLifeStages ?? []).filter(({ stage }) => stage === '墓').map(({ position }) => position),
+    dongMuPositions: yao.dongMuPositions,
     changedEntry: yao.changedYao ? {
-      position: yao.position, branch: yao.changedYao.dizhi, isVoid: yao.changedYao.isVoid,
-      isBroken: isLiuchong(yao.changedYao.dizhi, monthBranch),
-      isTomb: getShiErGong(yao.changedYao.wuxing, dayBranch) === '墓',
+      position: yao.position, branch: yao.changedYao.dizhi,
+      changedIsVoid: yao.changedYao.isVoid,
+      changedIsBroken: isLiuchong(yao.changedYao.dizhi, monthBranch) || isLiuchong(yao.changedYao.dizhi, dayBranch),
+      isTomb: yao.changedYao.wuxing !== '土'
+        && !isLiuchong(yao.najiaDizhi, yao.changedYao.dizhi)
+        && getShiErGong(yao.changedYao.wuxing, dayBranch) === '墓',
     } : undefined,
   }));
   const activeEntries = sanheEntries.flatMap((entry) => entry.changedEntry ? [entry, entry.changedEntry] : [entry]);
   const sanheWithDay = getLiuyaoSanheWithTriggerFromEntries(activeEntries, dayBranch, '日辰');
   const sanheWithMonth = getLiuyaoSanheWithTriggerFromEntries(activeEntries, monthBranch, '月建');
   const sanheInHexagramAll = collectLiuyaoInHexagramSanhe(sanheEntries);
-
-  const firstSanhe = sanheInHexagramAll[0];
-  const sanheInHexagram = firstSanhe && { group: firstSanhe.group, members: [...firstSanhe.members], description: firstSanhe.description };
+  const pendingSanhe = collectLiuyaoPendingSanhe(sanheYaos, [sanheWithDay, sanheWithMonth, ...sanheInHexagramAll]);
 
   const sanxingInYaos = collectSanxingInBranches(yaoBranches);
 
   // 月卦身：“阳世从子月起，阴世从午月生，从初数至世方真”。
-  const shiYaoType = mainYaos[shiYing.shi - 1];
-  if (shiYaoType !== '阳' && shiYaoType !== '阴') throw new Error(`六爻世爻资料缺失：第${shiYing.shi}爻`);
-  const guaShenBranch = getLiuyaoGuaShenBranch(shiYing.shi, shiYaoType === '阳');
+  const shiLine = mainLines[shiYing.shi - 1];
+  if (shiLine === undefined) throw new Error(`六爻世爻资料缺失：第${shiYing.shi}爻`);
+  const guaShenBranch = getLiuyaoGuaShenBranch(shiYing.shi, shiLine === 1);
   const guaShenAll = findLiuyaoGuaShenMatches(yaosDetail, guaShenBranch);
-  const guaShen = guaShenAll[0] ? { ...guaShenAll[0] } : null;
-
-  const result: LiuyaoData = {
+  return {
     originalName: mainHexagram.name,
     changedName: changedHexagram.name,
     interName: interHexagram.name,
@@ -363,9 +229,11 @@ export function generateLiuyaoChart(
     fanfuRelations,
     sanheWithDay,
     sanheWithMonth,
-    ...(sanheInHexagram ? { sanheInHexagram, sanheInHexagramAll } : {}),
+    sanheInHexagramAll,
+    pendingSanhe,
     sanxingInYaos,
-    guaShen,
+    guaShenBranch,
+    guaShenAll,
     generation: cast.generation,
     timestamp,
     timezoneOffsetMinutes,
@@ -376,9 +244,4 @@ export function generateLiuyaoChart(
       equationOfTimeMinutes: correction.equationOfTimeMinutes, totalCorrectionMinutes: correction.totalCorrectionMinutes,
     } } : {}),
   };
-  // Keep saved point and range charts compatible. Evidence serializes the full list.
-  return Object.defineProperties(result, {
-    guaShenAll: { value: guaShenAll },
-    guaShenBranch: { value: guaShenBranch },
-  }) as LiuyaoChart;
 }

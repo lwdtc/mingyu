@@ -1,20 +1,20 @@
+import { includesMingluSystem } from '../systems/shared/minglu-systems';
 import { asRecord as object } from '../lib/record-coerce';
+import { defaultAstrolabeRangePageSize, defaultQizhengRangePageSize } from './range-page';
 import { maxMetricFields } from './remote-json';
-export {
-  checkRemoteJsonPrefix, checkRemoteJsonStructure, checkRemoteRequestStructure, RemoteInputStructureError,
-} from './remote-json';
-import {
-  budgetCount as count, checkAstrolabePeriodBudget, checkBudgetLimit as checkLimit, RemoteBudgetError,
-} from './astrolabe-period-budget';
-export {
-  countAstrolabePeriodSamples, createRemoteAstrolabePeriodBudget,
-  DEFAULT_ASTROLABE_PERIOD_BODIES, RemoteBudgetError,
-} from './astrolabe-period-budget';
+import { budgetCount as count, checkAstrolabePeriodBudget, checkBudgetLimit as checkLimit, RemoteBudgetError, } from './astrolabe-period-budget';
 import type { Method } from '../method-meta';
 import type { RuntimeContext } from './runtime-context';
 import { qizhengPeriodShardName } from '../data/loaders/qizheng-period-data';
 import { lunarToCivilDate } from '../systems/birth-time';
 import { HOUR_MS, resolveCivilDayWindow } from '../systems/shared/civil-time';
+export {
+  checkRemoteJsonPrefix, checkRemoteJsonStructure, checkRemoteRequestStructure, RemoteInputStructureError,
+} from './remote-json';
+export {
+  countAstrolabePeriodSamples, createRemoteAstrolabePeriodBudget,
+  DEFAULT_ASTROLABE_PERIOD_BODIES, RemoteBudgetError,
+} from './astrolabe-period-budget';
 
 export const REMOTE_COMPACT_BYTES = 512 * 1024;
 
@@ -30,15 +30,7 @@ function checkCandidatePairs(first: number, second: number) {
   checkLimit(first > 1 && second > 1 && first * second > 52, '双方出生时间均有多个候选时最多比较 52 组。');
 }
 
-type MingluSystem = 'ziwei' | 'astrolabe' | 'bazhai' | 'qizheng' | 'qimenLifetime' | 'vedic' | 'suyao' | 'humanDesign' | 'maya';
-
-export function includesMingluSystem(include: unknown, system: MingluSystem) {
-  const flags = object(include);
-  const defaultEnabled = system === 'ziwei' || system === 'astrolabe' || system === 'bazhai';
-  return flags?.[system] === undefined
-    ? defaultEnabled || flags?.all === true
-    : flags[system] === true;
-}
+export { includesMingluSystem };
 
 function calendarDayTimestamp(value: unknown): number {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return NaN;
@@ -151,7 +143,7 @@ function checkQizhengBudget(method: 'qizheng' | 'qizheng-range', input: Record<s
   const limit = remoteQizhengRangePageSize(input);
   // Archived pages may omit pageSize and keep the local default.
   if (!period || flow?.kind === 'day' || flow?.kind === 'instant' || flow?.kind === 'year') {
-    checkLimit(rangePageSeconds(input, period ? 1 : 30, merged) > limit,
+    checkLimit(rangePageSeconds(input, defaultQizhengRangePageSize({ periodEvents: period }), merged) > limit,
       qizhengRangePageLimitMessage(input, limit, merged));
   }
 }
@@ -195,7 +187,7 @@ const budgetRules: Partial<Record<Method, BudgetRule>> = {
     checkAstrolabePeriodBudget(input);
     const flow = object(input.flow);
     const limit = remoteAstrolabeRangePageSize(input);
-    checkLimit(rangePageSeconds(input, flow ? 1 : 10, mergedRange) > limit, `西洋星盘${flow ? '推运' : '本命'}出生范围${mergedRange ? '合并后' : '每页'}最多 ${limit} 秒。${mergedRange ? '请缩短总范围或分别追问各页。' : '请减小 range.pageSize。'}`);
+    checkLimit(rangePageSeconds(input, defaultAstrolabeRangePageSize({ flow }), mergedRange) > limit, `西洋星盘${flow ? '推运' : '本命'}出生范围${mergedRange ? '合并后' : '每页'}最多 ${limit} 秒。${mergedRange ? '请缩短总范围或分别追问各页。' : '请减小 range.pageSize。'}`);
   },
   qizheng: ({ input, mergedRange }) => checkQizhengBudget('qizheng', input, mergedRange),
   'qizheng-range': ({ input, mergedRange }) => checkQizhengBudget('qizheng-range', input, mergedRange),
@@ -233,8 +225,8 @@ function qizhengRangePageLimitMessage(input: Record<string, unknown>, limit: num
   return `${scope}每页最多 ${limit} 秒，请减小 range.pageSize。`;
 }
 
-export function prepareRemoteCalculationInput(
-  method: Method, source: unknown, parse: (value: unknown) => unknown, responseMode?: 'full' | 'compact',
+export function prepareRemoteCalculationInput<T>(
+  method: Method, source: unknown, parse: (value: unknown) => T, responseMode?: 'full' | 'compact',
 ) {
   const raw = object(source);
   const requestedPageSize = object(raw?.range)?.pageSize;
@@ -249,20 +241,20 @@ export function prepareRemoteCalculationInput(
   const parsed = parse(source);
   const input = object(parsed);
   const range = object(input?.range);
-  let prepared = parsed;
+  // These range schemas place pageSize last. The Worker defaults satisfy both schemas' refinements.
   if (input && range && range.pageSize === undefined) {
     if (method === 'qizheng-range') {
-      prepared = { ...input, range: { ...range, pageSize: remoteQizhengRangePageSize(input) } };
+      range.pageSize = remoteQizhengRangePageSize(input);
     }
     if (method === 'astrolabe-range') {
       const limit = remoteAstrolabeRangePageSize(input);
       // Preserve the local page size and input echo when they already fit the Worker budget.
-      if (limit < (input.flow ? 1 : 10)) prepared = { ...input, range: { ...range, pageSize: limit } };
+      if (limit < defaultAstrolabeRangePageSize(input)) range.pageSize = limit;
     }
   }
-  checkRemoteBudget(method, prepared);
-  if (method === 'minglu' && responseMode === 'compact') checkRemoteMingluCompactBudget(prepared, input?.prompt);
-  return prepared;
+  checkRemoteBudget(method, parsed);
+  if (method === 'minglu' && responseMode === 'compact') checkRemoteMingluCompactBudget(parsed, input?.prompt);
+  return parsed;
 }
 
 export function includesMingluAsteroids(source: unknown): boolean {
@@ -272,22 +264,26 @@ export function includesMingluAsteroids(source: unknown): boolean {
 
 function includesFullMingluNatal(input: Record<string, unknown>) {
   const expensiveSystems = ['astrolabe', 'qizheng', 'qimenLifetime', 'vedic', 'humanDesign', 'ziwei'] as const;
-  return Boolean(input.location && input.gender && object(object(input.birth)?.clock)?.kind === 'exact'
+  const preciseOrEstimated = object(object(input.birth)?.clock)?.kind === 'exact'
+    || (input.estimateAtMidpoint === true && Boolean(object(input.birthRange)));
+  return Boolean(input.location && input.gender && preciseOrEstimated
     && expensiveSystems.every((system) => includesMingluSystem(input.include, system)));
 }
 
 export function checkRemoteMingluCompactBudget(source: unknown, prompt: unknown) {
   const input = object(source);
   if (!input || !includesFullMingluNatal(input)) return;
-  const birth = object(input.birth);
+  const birth = object(input.birth) ?? object(input.birthRange);
   const fullDetail = object(prompt)?.detailMode === 'full';
   // Full-detail compact responses are limited to an explicit reference time.
   if (!input.referenceTime && fullDetail) {
+    if (input.birthRange) throw new RemoteBudgetError('命录区间估算请使用完整结果或精简提示词。');
     throw new RemoteBudgetError('命录完整本命资料请使用完整结果、精简提示词，或指定 referenceTime。');
   }
   const variableClock = birth?.timeZoneId || birth?.applyChinaDst || birth?.timeStandard === 'true-solar';
   if (variableClock && includesMingluAsteroids(input)
       && (!input.referenceTime || fullDetail || input.timelineYear !== undefined)) {
+    if (input.birthRange) throw new RemoteBudgetError('命录区间估算同时计算出生时区和小行星时，请使用完整结果或关闭小行星。');
     throw new RemoteBudgetError('命录同时计算出生时区和小行星时，请使用完整结果、关闭小行星，或指定 referenceTime、使用精简提示词并关闭流月时间线。');
   }
 }

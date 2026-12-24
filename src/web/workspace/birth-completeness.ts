@@ -1,7 +1,6 @@
 import birthReadinessNotes from './birth-readiness-notes.json';
-import { loadGlobalRules } from '../web-settings';
 import { hasExactBirthTime, resolveCaseBirthClock, resolveCaseCoordinateAccuracy } from './case-birth';
-import { enrichPlaceCoordinates, type PersonalCase } from './case-codec';
+import { type PersonalCase } from './case-codec';
 import type { CompatibilityChartTabId, PersonalChartTabId } from './chart-tabs';
 
 export interface PersonBirthCompleteness {
@@ -41,7 +40,7 @@ export function inspectPersonBirthCompleteness(
   }
   const hasDate = [person.year, person.month, person.day].every((part) => Boolean(String(part ?? '').trim()));
   const clock = resolveCaseBirthClock(person);
-  const hasReverseRange = Boolean(person.timeReverseBirthRange) || person.birthTimeKind === 'candidate-midpoint';
+  const hasReverseRange = Boolean(person.timeReverseBirthRange || person.reverseSource) || person.birthTimeKind === 'candidate-midpoint';
   const hasExactTime = hasExactBirthTime(person);
   const coordinateAccuracy = resolveCaseCoordinateAccuracy(person);
   return {
@@ -61,6 +60,7 @@ export function formatCompatPrecisionNote(
   p2: PersonBirthCompleteness,
   method: CompatibilityChartTabId,
 ): string | null {
+  if (p1.hasReverseRange || p2.hasReverseRange) return '逆推候选按区间中点估算，日期与时刻可能变化。';
   if (method === 'maya') return null;
   const timeEstimate = !p1.hasExactTime || !p2.hasExactTime;
   const needsCoordinates = method === 'vedic' || method === 'astrolabe-synastry';
@@ -106,7 +106,7 @@ export function evaluatePersonalMethodReadiness(
   method: PersonalChartTabId,
 ): MethodReadinessResult {
   const info = inspectPersonBirthCompleteness(person);
-  if (info.hasReverseRange && method !== 'maya') {
+  if (info.hasReverseRange) {
     const timeNote = method === 'bazi'
       ? '八字按逆推候选区间排盘。'
       : method === 'minglu'
@@ -144,14 +144,8 @@ export function evaluatePersonalMethodReadiness(
               : '未填出生时间：八字暂按前三柱未知时辰分支兼容展示，补齐时辰可得完整命盘。',
         };
       }
-      if (method === 'minglu' && person?.useTrueSolarTime && info.hasExactTime) {
-        if (enrichPlaceCoordinates(person).longitude !== undefined) return preciseReadiness();
-        if (loadGlobalRules().hecan.missingLocationPolicy === 'skip-coord-systems') {
-          return { status: 'limited', missing: ['birthPlace'], bannerText: '真太阳时需要出生地经度。' };
-        }
-      }
       if (person?.useTrueSolarTime && !info.hasBirthPlace) {
-        return estimatedReadiness(['birthPlace'], '已勾选真太阳时但未填出生地，暂按北京经度排盘，补齐出生地更精准。');
+        return { status: 'limited', missing: ['birthPlace'], bannerText: '已开启真太阳时，请先补充出生地。' };
       }
       return preciseReadiness();
 
@@ -189,7 +183,6 @@ export function evaluateCompatMethodReadiness(
   const p1 = inspectPersonBirthCompleteness(person1);
   const p2 = inspectPersonBirthCompleteness(person2);
 
-  if (method === 'maya') return preciseReadiness();
   const clock = missingClock(p1, p2);
   const missing: MissingBirthField[] = clock ? [clock] : [];
   const needsCoordinates = method === 'overview' || method === 'vedic' || method === 'astrolabe-synastry';
@@ -202,6 +195,7 @@ export function evaluateCompatMethodReadiness(
       (clock === 'time' ? '另一方缺出生时间。' : '') +
       (missing.includes('birthPlace') ? '缺失的出生地暂用默认坐标。' : ''));
   }
+  if (method === 'maya') return preciseReadiness();
   if (method === 'suyao') {
     return estimatedReadiness(missing, (field) => `一方或双方未填${field}：农历三九关系不受影响，天文恒星对照暂按正午估算。`);
   }

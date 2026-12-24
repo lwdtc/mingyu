@@ -3,9 +3,14 @@ import type { calculateBaziFortune } from '../../../../systems/bazi/fortune';
 import type { UsefulGodResult } from '../../../../systems/bazi/useful-god';
 import type { CivilDateTimeParts } from '../../../../systems/shared/fixed-offset-time';
 import type { BaziPillar, BaziRules, PillarName } from '../../../../systems/bazi/pillars';
+import { baziRulesForBirth } from '../../../../systems/bazi/range-rules';
 import type { EarthRule } from '../../../../systems/ganzhi-foundation';
+import type { ShenshaSortMode, TenGodDisplayMode } from '../../../../web/workspace/workspace-preferences';
+import { getShenshaTone, sortShenshaNames } from '../shared/shensha-sort';
 import { asRecord, formatCandidateClock, unwrapBoardData } from '../shared/types';
 import { getWuxing } from '../shared/wuxing';
+
+export { getShenshaTone };
 
 interface BaziStrength {
   status?: string;
@@ -26,8 +31,10 @@ export type BaziPillarData = Pick<BaziPillar, PillarIdentity> & Partial<Omit<Baz
 type BaziShenshaEntry = { name: string; position: PillarName; basis?: Array<{ pillar?: string }> };
 type BaziGlobalShensha = { name: string };
 type FortuneCycle = ReturnType<typeof calculateBaziFortune>['cycles'][number];
-type BaziFortuneCycle = Pick<FortuneCycle, 'index' | 'ganZhi' | 'startTimestamp' | 'endTimestamp'> & { pillar?: BaziPillarData };
-type BaziStartAge = Partial<Pick<ReturnType<typeof calculateBaziFortune>['startAge'], 'years' | 'months' | 'days'>>;
+type BaziFortuneCycle = Pick<FortuneCycle, 'index' | 'ganZhi' | 'startTimestamp' | 'endTimestamp'> & {
+  pillar?: BaziPillarData; latestStartTimestamp?: number; earliestEndTimestamp?: number;
+};
+type BaziStartAge = Partial<ReturnType<typeof calculateBaziFortune>['startAge']>;
 type BaziFortuneData = {
   direction?: 'forward' | 'backward';
   startAge?: BaziStartAge;
@@ -41,6 +48,7 @@ interface BaziChartData {
     localDateTime?: string;
     timeStandard?: string;
     utcTimestamp?: number;
+    candidatesBornBy?: number;
     calculationClock?: unknown;
     timezone?: number;
     timeZoneId?: string;
@@ -55,10 +63,11 @@ interface BaziChartData {
   ordinaryPattern?: { selectedStem?: string; monthPrincipal?: { pattern?: string } };
   usefulGod?: BaziUsefulGod;
   climateDecision?: { referenceOrder?: string[] };
-  climate?: { currentJieqi?: string; candidates?: Array<{ recommendationStems?: string[]; hint?: string }> };
+  climate?: { currentJieqi?: string | null; candidates?: Array<{ recommendationStems?: string[]; hint?: string }> };
   usefulStrategy?: { disease?: { status?: string; reason?: string }; bridges?: Array<{ elements?: string[]; bridge?: string }> };
   natalFacts?: { relations?: Array<{ name?: string; element?: string; values?: string[]; positions?: PillarKey[] }> };
-  extraPalaces?: Partial<Record<'taiYuan' | 'mingGong' | 'shenGong' | 'taiXi', BaziPillarData>>;
+  extraPalaces?: Partial<Record<'taiYuan' | 'mingGong' | 'shenGong' | 'taiXi', BaziPillarData>>
+    & { mingGongCalibers?: { method: NonNullable<BaziRules['mingGongMethod']> } };
   pillars: Record<PillarKey, BaziPillarData>;
   shensha?: {
     entries?: BaziShenshaEntry[];
@@ -68,6 +77,7 @@ interface BaziChartData {
 
 export interface BaziChartPayload {
   input?: { gender?: string; rules?: BaziRules };
+  sampleTime?: string;
   chart: BaziChartData;
   fortune?: BaziFortuneData;
   located?: Partial<Record<PillarKey, BaziPillarData>> & {
@@ -80,27 +90,11 @@ export interface BaziChartPayload {
     }> };
   } | null;
   timeline?: { year?: Partial<Pick<BaziPillarData, PillarIdentity | 'tenGod'>> };
+  dailyContext?: { validFrom: number; pillars: BaziChartData['pillars'][] };
+  dailyRange?: { startDate?: string; endDate?: string; daysCount?: number; label?: string; dates?: Array<{ year: number; month: number; day: number }> };
 }
 
 export type PillarKey = PillarName;
-
-const LUCKY_SHENSHA = new Set(`天乙贵人 天官贵人 太极贵人 文昌贵人 福星贵人 国印贵人 金舆
-天厨贵人 禄神 暗禄 天德贵人 天德合 月德贵人 月德合
-天医 学堂 词馆 德秀贵人 红鸾 天喜
-龙德 紫微 福德 天赦日 三奇贵人 拱禄 将星
-十灵日 六秀日 日德 日贵 进神`.split(/\s+/));
-
-const UNLUCKY_SHENSHA = new Set(`羊刃 飞刃 流霞 亡神 劫煞 灾煞 岁煞
-六厄 孤辰 寡宿 丧门 官符 岁破 白虎
-吊客 病符 披麻 血刃 勾绞煞 天罗地网 童子煞
-隔角煞 铁扫帚 阴差阳错 孤鸾煞 九丑 十恶大败 四废日
-天转 地转 八专 元辰 空亡`.split(/\s+/));
-
-export function getShenshaTone(name: string): 'is-lucky' | 'is-unlucky' | 'is-neutral' {
-  if (LUCKY_SHENSHA.has(name)) return 'is-lucky';
-  if (UNLUCKY_SHENSHA.has(name)) return 'is-unlucky';
-  return 'is-neutral';
-}
 
 export function isPillar(value: unknown): value is BaziPillarData {
   const record = asRecord(value);
@@ -108,12 +102,14 @@ export function isPillar(value: unknown): value is BaziPillarData {
 }
 
 type BaziApproxFortune = Omit<BaziFortuneData, 'startAge'> & { minStartAge?: BaziStartAge; maxStartAge?: BaziStartAge };
-type BaziUnknownSegment = Pick<BaziChartData, 'pillars' | 'shensha' | 'strength' | 'patternOverview' | 'usefulGod' | 'climateDecision' | 'natalFacts'> & {
+type BaziUnknownSegment = Pick<BaziChartData, 'pillars' | 'shensha' | 'strength' | 'patternOverview' | 'usefulGod' | 'climate' | 'climateDecision' | 'natalFacts' | 'extraPalaces'> & {
   startTimestamp: number; endTimestamp: number; timezone: number; localStart?: CivilDateTimeParts;
 };
 
 export interface BaziUnknownBundle {
-  input?: { gender?: string; birthRange?: unknown; rules?: BaziRules };
+  dailyRange?: BaziChartPayload['dailyRange'];
+  sampleTime?: string;
+  input?: { gender?: string; birthRange?: { rules?: BaziRules }; rules?: BaziRules };
   unknown: {
     input?: { timeStandard?: string };
     source?: { solarDate?: string; shichen?: unknown };
@@ -123,7 +119,7 @@ export interface BaziUnknownBundle {
   };
 }
 
-export { formatAge as formatApproxAgeText } from '../shared/types';
+export { formatDecadalAge as formatApproxAgeText } from '../../../../systems/bazi/decadal-window';
 
 function normalizeBaziPayload(value: unknown) {
   const rec = unwrapBoardData(value);
@@ -170,7 +166,15 @@ export function segmentToChartPayload(
   const startTime = formatCandidateClock(seg.startTimestamp, seg.timezone, seg.localStart, true);
   const localClock = forThreePillar ? dateOnly ?? startTime.split(' ')[0] : startTime;
   return {
-    ...(bundle.input ? { input: bundle.input } : {}),
+    sampleTime: bundle.sampleTime,
+    ...(bundle.input ? { input: { ...bundle.input, rules: baziRulesForBirth(bundle.input.rules, bundle.input.birthRange) } } : {}),
+    ...(bundle.dailyRange ? {
+      dailyRange: bundle.dailyRange,
+      dailyContext: {
+        validFrom: bundle.unknown.segments.at(-1)!.endTimestamp - 1000,
+        pillars: bundle.unknown.segments.map(candidate => candidate.pillars),
+      },
+    } : {}),
     chart: {
       basis: {
         precision: forThreePillar ? 'unknown' : 'candidate',
@@ -178,15 +182,21 @@ export function segmentToChartPayload(
         timeStandard: bundle.unknown.input?.timeStandard,
         timezone: seg.timezone,
         utcTimestamp: forThreePillar ? undefined : seg.startTimestamp,
-        limitation: forThreePillar ? '时辰未知，暂列主段三柱。' : '所示钟表为候选时段起点。',
+        candidatesBornBy: bundle.unknown.segments.at(-1)!.endTimestamp - 1000,
+        limitation: forThreePillar ? '时辰未知，暂列首段三柱。' : '所示钟表为候选时段起点。',
       },
       pillars: seg.pillars,
-      shensha: seg.shensha,
-      strength: seg.strength,
-      patternOverview: seg.patternOverview,
-      usefulGod: seg.usefulGod,
-      climateDecision: seg.climateDecision,
-      natalFacts: seg.natalFacts,
+      // 三柱视图借首段排年、月、日，不可把首段时柱参与的旺衰喜忌等当成所有候选的结论。
+      ...(!forThreePillar ? {
+        extraPalaces: seg.extraPalaces,
+        shensha: seg.shensha,
+        strength: seg.strength,
+        patternOverview: seg.patternOverview,
+        usefulGod: seg.usefulGod,
+        climate: seg.climate,
+        climateDecision: seg.climateDecision,
+        natalFacts: seg.natalFacts,
+      } : {}),
     },
     fortune: approx?.cycles?.length ? { direction: approx.direction, startAge: approx.minStartAge, cycles: approx.cycles } : undefined,
   };
@@ -214,6 +224,18 @@ export function formatTenGodAbbr(god?: string): string {
   return TEN_GOD_ABBR_MAP[god] ?? god;
 }
 
+export function formatTenGod(
+  god?: string,
+  mode: TenGodDisplayMode = 'auto',
+  context: 'table' | 'strip' = 'table',
+): string {
+  if (!god) return '';
+  if (mode === 'abbr' || (mode === 'auto' && context === 'strip')) {
+    return formatTenGodAbbr(god);
+  }
+  return god;
+}
+
 export function formatFortuneLayerLabel(id?: string): string {
   if (!id) return '';
   return FORTUNE_LAYER_LABELS[id] ?? id;
@@ -234,7 +256,10 @@ export function toComparablePillar(p: BaziPillarData): BaziPillar {
   };
 }
 
-export function groupShenshaByPosition(entries: BaziShenshaEntry[] | undefined): Record<PillarKey, string[]> {
+export function groupShenshaByPosition(
+  entries: BaziShenshaEntry[] | undefined,
+  mode: ShenshaSortMode = 'tone-length',
+): Record<PillarKey, string[]> {
   const map: Record<PillarKey, string[]> = { year: [], month: [], day: [], hour: [] };
   if (!entries?.length) return map;
   for (const entry of entries) {
@@ -242,6 +267,9 @@ export function groupShenshaByPosition(entries: BaziShenshaEntry[] | undefined):
     if (bucket && entry.name && !bucket.includes(entry.name)) {
       bucket.push(entry.name);
     }
+  }
+  for (const key of ['year', 'month', 'day', 'hour'] as const) {
+    map[key] = sortShenshaNames(map[key], mode);
   }
   return map;
 }

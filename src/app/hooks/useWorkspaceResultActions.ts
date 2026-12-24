@@ -4,7 +4,7 @@ import type { AsyncGenerationToken } from '../../lib/async-generation';
 import type { Method } from '../../method-meta';
 import {
   buildBirthText, compatibilityRecordRevision, decodeHistoryInput, getActiveCaseId, getCompatibilityRecordById,
-  getPersonalCaseById, isSamePersonalCaseRevision, type CompatibilityRecord, type DivinationRecord, type PersonalCase,
+  getPersonalCaseById, isSamePersonalCaseRevision, updateCompatibilityRecordViewState, type CompatibilityRecord, type DivinationRecord, type PersonalCase,
 } from '../../web/workspace/cases-store';
 import { buildCompatibilityRestoreContext, readSavedDivinationResult, type ActiveResultMeta } from '../workspace-result-restore';
 import type { CustomOracleRestorePayload } from '../components/divination/CustomOraclePanel';
@@ -61,6 +61,13 @@ export function commitWorkspaceResult(
   if (meta.caseId && (person?.id !== meta.caseId || !isSamePersonalCaseRevision(getPersonalCaseById(meta.caseId), person))) return false;
   if (meta.caseId) lastResultContextRef.current.person = person;
   lastResultContextRef.current.viewState = viewState;
+  if (meta.mode === 'compatibility' && meta.recordId && viewState) {
+    try {
+      updateCompatibilityRecordViewState(meta.recordId, viewState);
+    } catch {
+      // Ignore storage quota errors while updating view preferences.
+    }
+  }
   setActiveMethod(method);
   recordLocalRouterMethodChoice(method as RouterMethodId);
   if (meta.mode === 'personal' && isPersonalChartMethod(method)) {
@@ -128,6 +135,10 @@ export function backToWorkspaceForm(
   const { lastResultContextRef } = resultState;
   const { navigateToRoute, navigateToUtilities } = navigation;
   const { setPartnerSeed } = dialogs;
+  if (method === 'instant') {
+    navigateToRoute('tools', { domain: 'tools' });
+    return;
+  }
   const target = resolveChartEditTarget(method, mode);
   if (isRangeEntry(undefined, method)) {
     navigateToRoute('chart-input', { featureId: 'range', method, domain: 'personal-chart' });
@@ -219,6 +230,9 @@ export async function restoreWorkspaceDivination(
     activeMethod: method,
     question: rec.question,
     recordId: rec.id,
+    restoredFromHistory: true,
+    caseId: rec.caseId ?? null,
+    supplementaryInfo: rec.supplementaryInfo,
     initialPayload: payload,
     initialResult,
   }, () => navigateToRoute('result', {

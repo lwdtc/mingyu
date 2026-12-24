@@ -6,9 +6,22 @@ import { Astronomy } from './engine';
 import { inputError } from '../../core/domain-error-base';
 import { calculateMoonGeometry } from './moon-geometry';
 import {
-  eightMoonPhaseName, SYNODIC_MONTH_DAYS,
-  type EightMoonPhaseName, type PrincipalMoonPhaseName,
+  eightMoonPhaseName, moonPhaseState, SYNODIC_MONTH_DAYS,
 } from './moon-phase-constants';
+
+import {
+  PRINCIPAL_PHASE_LIMITATION,
+  PRINCIPAL_PHASE_METHOD,
+  type EightMoonPhaseName,
+  type MoonPhaseCalculationStep,
+  type MoonPhaseEventSummaryFact,
+  type MoonPhaseEvidence,
+  type MoonPhaseLimitationFact,
+  type MoonPhaseSummaryFact,
+  type PrincipalMoonPhaseEvent,
+  type PrincipalMoonPhaseName,
+} from './moon-phase-evidence-types';
+import { buildMoonPhaseStepsAndFacts } from './moon-phase-evidence-steps';
 
 const MIN_FIXED_TIMEZONE_HOURS = -12, MAX_FIXED_TIMEZONE_HOURS = 14;
 
@@ -16,116 +29,16 @@ const MEAN_PHASE_SPEED_DEGREES_PER_DAY = 360 / SYNODIC_MONTH_DAYS;
 
 const PRINCIPAL_PHASES = moonPhaseEvidenceData.PRINCIPAL_PHASES as readonly { name: PrincipalMoonPhaseName; angle: 0 | 90 | 180 | 270 }[];
 
-export type { PrincipalMoonPhaseName, EightMoonPhaseName };
-
-export interface PrincipalMoonPhaseEvent {
-  key: string;
-  name: PrincipalMoonPhaseName;
-  status: '已求根';
-  targetAngleDegrees: number;
-  utcTimestamp: number;
-  utcDateTime: string;
-  residualDegrees: number;
-  refinementIterations: number;
-  ownerFactKeys: string[];
-  calculationStepKeys: string[];
-  promptText: string;
-  sources: string[];
-  calculation: string;
-  limitation: typeof PRINCIPAL_PHASE_LIMITATION;
-}
-
-const PRINCIPAL_PHASE_METHOD = '平均朔望月29.530588861日初值与二分求根';
-
-const PRINCIPAL_PHASE_LIMITATION =
-  '四正月相事件是日月地心黄经差对目标角度的数值求根结果；1秒求根区间不等于观测级精度，也不证明月食可见性、现实事件、吉凶或固定应期' as const;
-
-export interface MoonPhaseCalculationStep {
-  key: string;
-  stage: '日月位置' | '月相角与照明' | '前一四正相位' | '下一四正相位' | '当前四正相位';
-  status: '已计算' | '已求根';
-  dependsOnStepKeys: string[];
-  inputs: Record<string, string | number>;
-  result: Record<string, string | number>;
-  promptText: string;
-  sources: string[];
-  limitation: typeof CALCULATION_STEP_LIMITATION;
-}
-
-export interface MoonPhaseEventSummaryFact {
-  key: 'moon-phase:event-summary';
-  status: '已记录前后四正相位' | '已记录当前与前后四正相位';
-  previousEventKey: string;
-  nextEventKey: string;
-  currentEventKey?: string;
-  factKeys: string[];
-  ownerFactKeys: string[];
-  calculationStepKeys: string[];
-  promptText: string;
-  sources: string[];
-  limitation: typeof EVENT_SUMMARY_LIMITATION;
-}
-
-export interface MoonPhaseLimitationFact {
-  key: string;
-  type: '平均月龄近似' | '几何照明近似' | '星历精度边界';
-  status: '适用';
-  ownerFactKeys: string[];
-  ownerStepKeys: string[];
-  promptText: string;
-  sources: string[];
-  limitation: typeof LIMITATION_FACT_LIMITATION;
-}
-
-export interface MoonPhaseSummaryFact {
-  key: 'moon-phase:evidence-summary';
-  status: '证据链完整';
-  factKeys: string[];
-  calculationStepCount: number;
-  principalEventCount: number;
-  limitationFactCount: number;
-  promptText: string;
-  sources: string[];
-  limitation: typeof SUMMARY_FACT_LIMITATION;
-}
-
-export interface MoonPhaseEvidence {
-  key: string;
-  status: '已计算';
-  utcTimestamp: number;
-  utcDateTime: string;
-  julianDayUtc: number;
-  sunLongitudeDegrees: number;
-  moonLongitudeDegrees: number;
-  phaseAngleDegrees: number;
-  elongationDegrees: number;
-  illuminationFraction: number;
-  illuminationPercent: number;
-  waxing: boolean;
-  eightPhaseName: EightMoonPhaseName;
-  approximateMoonAgeDays: number;
-  previousPrincipalPhase: PrincipalMoonPhaseEvent;
-  nextPrincipalPhase: PrincipalMoonPhaseEvent;
-  currentPrincipalPhase?: PrincipalMoonPhaseEvent;
-  method: string;
-  source: string;
-  calculationSteps: MoonPhaseCalculationStep[];
-  calculationChain: string[];
-  eventSummaryFact: MoonPhaseEventSummaryFact;
-  summaryFact: MoonPhaseSummaryFact;
-  limitations: string[];
-  limitationFacts: MoonPhaseLimitationFact[];
-  promptText: string;
-}
-
-const CALCULATION_STEP_LIMITATION =
-  '月相步骤只证明日月黄经、几何照明和前后四正相位求根如何形成；不得把求根区间解释为观测级精度、月食可见性或现实事件证据' as const;
-const EVENT_SUMMARY_LIMITATION =
-  '事件汇总只说明当前时刻前后相邻的四正月相，不等于观测地点可见性、月食判断或现实应期' as const;
-const LIMITATION_FACT_LIMITATION =
-  '限制事实用于约束月相角、照明比例、近似月龄与四正事件可以支持的解释范围，不得被反向当作月食、天气、吉凶或固定应期证据' as const;
-const SUMMARY_FACT_LIMITATION =
-  '月相证据汇总只统计日月黄经、月相角、几何照明、前后四正事件与限制覆盖；不得按数量生成月相吉凶、月食可见性、可信度或现实应期' as const;
+export type {
+  EightMoonPhaseName,
+  MoonPhaseCalculationStep,
+  MoonPhaseEventSummaryFact,
+  MoonPhaseEvidence,
+  MoonPhaseLimitationFact,
+  MoonPhaseSummaryFact,
+  PrincipalMoonPhaseEvent,
+  PrincipalMoonPhaseName,
+};
 
 function astronomyEnginePositionsAt(timestamp: number) {
   const julianDay = timestampToJulianDay(timestamp);
@@ -232,8 +145,8 @@ function nearestPrincipalEvents(
     const backwardDegrees = normalizeDegrees(phaseAngle - phase.angle);
     return {
       phase,
-      forwardDegrees: forwardDegrees < 1e-8 ? 360 : forwardDegrees,
-      backwardDegrees: backwardDegrees < 1e-8 ? 360 : backwardDegrees,
+      forwardDegrees,
+      backwardDegrees: backwardDegrees === 0 ? 360 : backwardDegrees,
     };
   });
   const previous = candidates.reduce((best, item) =>
@@ -286,127 +199,40 @@ function calculateMoonPhaseEvidenceWithSource(
   const phaseAngleDegrees = positions.phaseAngle;
   const { elongationDegrees, illuminationFraction } = calculateMoonGeometry(positions);
   const eightPhaseName = eightMoonPhaseName(phaseAngleDegrees);
-  const waxing = phaseAngleDegrees < 180;
-  const approximateMoonAgeDays = (phaseAngleDegrees / 360) * SYNODIC_MONTH_DAYS;
   const events = nearestPrincipalEvents(utcTimestamp, phaseAngleDegrees, (time, phase, keys) => refinePhaseEvent(time, phase, keys, positionSource));
+  const { waxing, approximateMoonAgeDays } = moonPhaseState(phaseAngleDegrees, events.current);
+  const previousNewMoon = events.current?.targetAngleDegrees === 0
+    ? events.current
+    : events.previous.targetAngleDegrees === 0
+      ? events.previous
+      : refinePhaseEvent(
+          events.previous.utcTimestamp - ((events.previous.targetAngleDegrees / MEAN_PHASE_SPEED_DEGREES_PER_DAY) * 86_400_000),
+          PRINCIPAL_PHASES[0]!,
+          ['moon-phase:calculation:angle-illumination'],
+          positionSource,
+        );
+  const elapsedSinceNewMoon = utcTimestamp - previousNewMoon.utcTimestamp;
+  const trueMoonAgeDays = elapsedSinceNewMoon / 86_400_000;
   const method = moonPhaseEvidenceData.method;
   const source = `日月地心黄经、黄纬和距离由 ${positionSource.name} 星历计算；朔望月均值采用 29.530588861 日`;
-  const principalPhaseSources = [`${positionSource.name} 日月地心黄经`, PRINCIPAL_PHASE_METHOD];
   const limitations = [...moonPhaseEvidenceData.limitations];
   const utcDateTime = new Date(utcTimestamp).toISOString();
-  const previousEventKey = events.previous.key;
-  const nextEventKey = events.next.key;
-  const currentEventKey = events.current?.key;
-  const calculationSteps: MoonPhaseCalculationStep[] = [
-    {
-      key: 'moon-phase:calculation:positions',
-      stage: '日月位置',
-      status: '已计算',
-      dependsOnStepKeys: [],
-      inputs: { utcTimestamp, utcDateTime },
-      result: {
-        julianDayUtc: Number(positions.julianDay.toFixed(9)),
-        sunLongitudeDegrees: Number(positions.sunLongitude.toFixed(8)),
-        sunLatitudeDegrees: Number(positions.sunLatitude.toFixed(8)),
-        sunDistanceAu: Number(positions.sunDistance.toFixed(8)),
-        moonLongitudeDegrees: Number(positions.moonLongitude.toFixed(8)),
-        moonLatitudeDegrees: Number(positions.moonLatitude.toFixed(8)),
-        moonDistanceAu: Number(positions.moonDistance.toFixed(8)),
-      },
-      promptText: `UTC ${utcDateTime} 的地心黄经、黄纬：太阳${positions.sunLongitude.toFixed(6)}°、${positions.sunLatitude.toFixed(6)}°；月亮${positions.moonLongitude.toFixed(6)}°、${positions.moonLatitude.toFixed(6)}°`,
-      sources: [`${positionSource.name} 日月地心黄经、黄纬和距离`],
-      limitation: CALCULATION_STEP_LIMITATION,
-    },
-    {
-      key: 'moon-phase:calculation:angle-illumination',
-      stage: '月相角与照明',
-      status: '已计算',
-      dependsOnStepKeys: ['moon-phase:calculation:positions'],
-      inputs: {
-        sunLongitudeDegrees: Number(positions.sunLongitude.toFixed(8)),
-        moonLongitudeDegrees: Number(positions.moonLongitude.toFixed(8)),
-        sunLatitudeDegrees: Number(positions.sunLatitude.toFixed(8)),
-        moonLatitudeDegrees: Number(positions.moonLatitude.toFixed(8)),
-        sunDistanceAu: Number(positions.sunDistance.toFixed(8)),
-        moonDistanceAu: Number(positions.moonDistance.toFixed(8)),
-      },
-      result: {
-        phaseAngleDegrees: Number(phaseAngleDegrees.toFixed(8)),
-        elongationDegrees: Number(elongationDegrees.toFixed(8)),
-        illuminationPercent: Number((illuminationFraction * 100).toFixed(3)),
-        approximateMoonAgeDays: Number(approximateMoonAgeDays.toFixed(4)),
-      },
-      promptText: `由日月地心黄经差${phaseAngleDegrees.toFixed(6)}°判定${eightPhaseName}、${waxing ? '盈' : '亏'}；日月球面角距${elongationDegrees.toFixed(6)}°，月面照明${(illuminationFraction * 100).toFixed(3)}%`,
-      sources: ['日月黄经差定义', '日月球面角距与月面照明几何公式'],
-      limitation: CALCULATION_STEP_LIMITATION,
-    },
-  ];
-  const principalSteps = [
-    { id: 'previous', stage: '前一四正相位', event: events.previous, direction: '前' },
-    { id: 'next', stage: '下一四正相位', event: events.next, direction: '后' },
-    { id: 'current', stage: '当前四正相位', event: events.current, direction: undefined },
-  ] as const;
-  for (const { id, stage, event, direction } of principalSteps) {
-    if (!event) continue;
-    calculationSteps.push({
-      key: `moon-phase:calculation:${id}-principal`, stage, status: '已求根',
-      dependsOnStepKeys: ['moon-phase:calculation:angle-illumination'],
-      inputs: { utcTimestamp, phaseAngleDegrees }, result: { eventKey: event.key, utcDateTime: event.utcDateTime },
-      promptText: direction
-        ? `以${direction}一相邻目标角度${event.targetAngleDegrees}°为初值，二分求根得到${event.name} ${event.utcDateTime}`
-        : `参考时刻与${event.name}的整秒求根时刻相同：${event.utcDateTime}`,
-      sources: [...principalPhaseSources], limitation: CALCULATION_STEP_LIMITATION,
-    });
-  }
-  const principalKeys = calculationSteps.slice(2).map(({ key }) => key);
-  const eventSummaryFact: MoonPhaseEventSummaryFact = {
-    key: 'moon-phase:event-summary',
-    status: events.current ? '已记录当前与前后四正相位' : '已记录前后四正相位',
-    previousEventKey,
-    nextEventKey,
-    ...(currentEventKey ? { currentEventKey } : {}),
-    factKeys: [
-      previousEventKey,
-      nextEventKey,
-      ...(currentEventKey ? [currentEventKey, 'moon-phase:calculation:current-principal'] : []),
-      'moon-phase:calculation:previous-principal',
-      'moon-phase:calculation:next-principal',
-    ],
-    ownerFactKeys: [...principalKeys],
-    calculationStepKeys: [...principalKeys],
-    promptText: `${events.current ? `当前四正相位为${events.current.name}（${events.current.utcDateTime}），` : ''}前一四正相位为${events.previous.name}（${events.previous.utcDateTime}），下一四正相位为${events.next.name}（${events.next.utcDateTime}）`,
-    sources: [...principalPhaseSources],
-    limitation: EVENT_SUMMARY_LIMITATION,
-  };
-  const limitationFacts: MoonPhaseLimitationFact[] = moonPhaseEvidenceData.limitationFacts.map((fact, i) => {
-    const steps = fact.steps.map((step) => `moon-phase:calculation:${step}`);
-    return {
-      key: `moon-phase:limitation:${fact.id}`, type: fact.type as MoonPhaseLimitationFact['type'], status: '适用',
-      ownerFactKeys: steps, ownerStepKeys: [...steps], promptText: limitations[i],
-      sources: fact.id === 'ephemeris' ? [`${positionSource.name} 日月星历模型`, ...fact.sources] : [...fact.sources],
-      limitation: LIMITATION_FACT_LIMITATION,
-    };
+  const { calculationSteps, eventSummaryFact, limitationFacts, summaryFact } = buildMoonPhaseStepsAndFacts({
+    utcTimestamp,
+    utcDateTime,
+    sourceName: positionSource.name,
+    positions,
+    phaseAngleDegrees,
+    elongationDegrees,
+    illuminationFraction,
+    eightPhaseName,
+    waxing,
+    approximateMoonAgeDays,
+    events,
+    limitations,
   });
-  const summaryFact: MoonPhaseSummaryFact = {
-    key: 'moon-phase:evidence-summary',
-    status: '证据链完整',
-    factKeys: [
-      ...calculationSteps.map((item) => item.key),
-      events.previous.key,
-      events.next.key,
-      ...(events.current ? [events.current.key] : []),
-      eventSummaryFact.key,
-      ...limitationFacts.map((item) => item.key),
-    ],
-    calculationStepCount: calculationSteps.length,
-    principalEventCount: events.current ? 3 : 2,
-    limitationFactCount: limitationFacts.length,
-    promptText: `月相证据链记录计算步骤${calculationSteps.length}项、四正事件${events.current ? 3 : 2}项、限制${limitationFacts.length}项`,
-    sources: ['日月黄经、月相角照明、前后四正事件与限制事实汇总'],
-    limitation: SUMMARY_FACT_LIMITATION,
-  };
 
-  return {
+  const evidence: MoonPhaseEvidence = {
     key: `moon-phase:${utcTimestamp}`,
     status: '已计算',
     utcTimestamp,
@@ -420,6 +246,8 @@ function calculateMoonPhaseEvidenceWithSource(
     illuminationPercent: Number((illuminationFraction * 100).toFixed(3)),
     waxing,
     eightPhaseName,
+    previousNewMoonUtcDateTime: previousNewMoon.utcDateTime,
+    trueMoonAgeDays,
     approximateMoonAgeDays: Number(approximateMoonAgeDays.toFixed(4)),
     previousPrincipalPhase: events.previous,
     nextPrincipalPhase: events.next,
@@ -432,8 +260,9 @@ function calculateMoonPhaseEvidenceWithSource(
     summaryFact,
     limitations,
     limitationFacts,
-    promptText: `月相证据：UTC ${utcDateTime} 日月黄经差${phaseAngleDegrees.toFixed(3)}°，日月球面角距${elongationDegrees.toFixed(3)}°，${eightPhaseName}、${waxing ? '盈' : '亏'}，照明约${(illuminationFraction * 100).toFixed(1)}%，近似月龄${approximateMoonAgeDays.toFixed(2)}日；计算链：${calculationSteps.map((item) => item.promptText).join(' → ')}；${events.current ? `当前四正相位：${events.current.promptText}；` : ''}前一四正相位：${events.previous.promptText}；下一四正相位：${events.next.promptText}；事件汇总：${eventSummaryFact.promptText}；证据汇总：${summaryFact.promptText}；四正事件统一边界：${PRINCIPAL_PHASE_LIMITATION}。方法：${method}。来源：${source}。限制：${limitations.join('；')}`,
+    promptText: `月相证据：UTC ${utcDateTime} 日月黄经差${phaseAngleDegrees.toFixed(3)}°，日月球面角距${elongationDegrees.toFixed(3)}°，${eightPhaseName}、${waxing ? '盈' : '亏'}，照明约${(illuminationFraction * 100).toFixed(1)}%，距朔${previousNewMoon.utcDateTime}已过${elapsedSinceNewMoon / 1000}秒，黄经差折算近似月龄${approximateMoonAgeDays.toFixed(2)}日；计算链：${calculationSteps.map((item) => item.promptText).join(' → ')}；${events.current ? `当前四正相位：${events.current.promptText}；` : ''}前一四正相位：${events.previous.promptText}；下一四正相位：${events.next.promptText}；事件汇总：${eventSummaryFact.promptText}；证据汇总：${summaryFact.promptText}；四正事件统一边界：${PRINCIPAL_PHASE_LIMITATION}。方法：${method}。来源：${source}。限制：${limitations.join('；')}`,
   };
+  return evidence;
 }
 
 /** 北京时间日期对应的瞬时，采用 Astronomy Engine 日月位置和四正月相求根。 */
@@ -441,6 +270,26 @@ export function calculateCivilMoonPhaseEvidence(utcTimestamp: number): MoonPhase
   return calculateMoonPhaseEvidenceWithSource(utcTimestamp, ASTRONOMY_ENGINE_SOURCE);
 }
 
+/** 与完整盘按同一未舍入黄经差判八相，用于定位离散相界。 */
+export function civilEightMoonPhaseAt(timestamp: number) {
+  return eightMoonPhaseName(ASTRONOMY_ENGINE_SOURCE.angleAt!(timestamp));
+}
+
+/** 仅完整历法查询加算下一朔，避免给逐日黄历、范围盘增加求根开销。 */
+export function calculateLunation(moon: MoonPhaseEvidence) {
+  const start = Date.parse(moon.previousNewMoonUtcDateTime!);
+  const next = moon.nextPrincipalPhase.targetAngleDegrees === 0 ? moon.nextPrincipalPhase
+    : refinePhaseEvent(start + SYNODIC_MONTH_DAYS * 86_400_000, PRINCIPAL_PHASES[0]!, [], ASTRONOMY_ENGINE_SOURCE);
+  const end = next.utcTimestamp;
+  if (!(start <= moon.utcTimestamp && moon.utcTimestamp < end)) throw new RangeError('月相时刻不在相邻两朔之间。');
+  return {
+    nextNewMoonUtcDateTime: next.utcDateTime,
+    lengthDays: (end - start) / 86_400_000,
+    elapsedSeconds: (moon.utcTimestamp - start) / 1000,
+    remainingSeconds: (end - moon.utcTimestamp) / 1000,
+    elapsedFraction: (moon.utcTimestamp - start) / (end - start),
+  };
+}
 
 type AlmanacPhaseEvent = Pick<PrincipalMoonPhaseEvent, 'name' | 'utcDateTime'>;
 interface AlmanacMoonPhase {
@@ -459,6 +308,7 @@ const almanacPhases = new Map<number, AlmanacMoonPhase>();
 export function createAlmanacMoonPhaseReader() {
   const eventsByAngle = new Map<number, PrincipalMoonPhaseEvent>();
   return (timestamp: number) => {
+    if (!Number.isFinite(timestamp)) throw inputError('参考时间不是有效日期。', 'at');
     const previous = almanacPhases.get(timestamp);
     if (previous) return structuredClone(previous);
     const positions = astronomyEnginePositionsAt(timestamp);
@@ -478,7 +328,7 @@ export function createAlmanacMoonPhaseReader() {
     });
     const compact = (event: PrincipalMoonPhaseEvent) => ({ name: event.name, utcDateTime: event.utcDateTime });
     const result = { utcDateTime: new Date(timestamp).toISOString(),
-      eightPhaseName: eightMoonPhaseName(phaseAngle), waxing: phaseAngle < 180,
+      eightPhaseName: eightMoonPhaseName(phaseAngle), waxing: moonPhaseState(phaseAngle, events.current).waxing,
       phaseAngleDegrees: Number(phaseAngle.toFixed(8)), illuminationFraction: Number(illuminationFraction.toFixed(8)),
       previous: compact(events.previous), ...(events.current ? { current: compact(events.current) } : {}), next: compact(events.next) };
     if (almanacPhases.size >= 128) almanacPhases.delete(almanacPhases.keys().next().value!);

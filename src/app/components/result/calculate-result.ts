@@ -1,21 +1,20 @@
 import { runRangeScanInBackground } from '../../../workers/range-runner';
-import { timeReverseRangePayload } from '../../../web/workspace/case-codec';
 import { methodLabels, type Method } from '../../../method-meta';
 import { runCalculateInBackground } from '../../../workers/calc-runner';
 import { preloadVisualBoardAssets } from '../boards/shared/board-registry';
-import { applyGlobalRulesToPayload, loadGlobalRules } from '../../../web/web-settings';
-import type { FortuneTimingMode } from '../../../router-model/fortune-timing-provider';
-import type { PersonalCase } from '../../../web/workspace/case-codec';
+import { resolveCalculationRequest } from '../../../web/workspace/calculation-request';
+import { loadGlobalRules } from '../../../web/web-settings';
 import { ResultCache, resultInputKey } from '../../../web/workspace/result-cache';
 import {
-  normalizeCompatibilityPayload, type CompatComputedEntry, type MultiCompatData, runMultiCompat,
+  type CompatComputedEntry, type MultiCompatData, runMultiCompat,
 } from '../../../web/workspace/multi-compat';
 import type { HecanComputedEntry } from '../../../web/workspace/multi-hecan-meta';
 import {
   buildCompatibilityChartPayload, buildPersonalChartPayload, isCompatibilityChartMethod,
   isPersonalChartMethod, resolveSyncYearsRange, type CompatibilityChartTabId,
 } from '../../../web/workspace/chart-payloads';
-import { supportsClassicalReferences, type ResultState, type ResultPageContext } from './result-state';
+import { type ResultState, type ResultPageContext } from './result-state';
+import { buildPersonalAdvancedPayloadOptions } from './result-advanced-options';
 
 export function waitForCalculation<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   let abort: () => void;
@@ -29,7 +28,7 @@ export function waitForCalculation<T>(work: Promise<T>, signal: AbortSignal): Pr
 
 export { buildPersonalChartPayload as buildPersonalResultPayload };
 
-const TIMING_SWITCH_METHODS = new Set<Method>(['bazi', 'ziwei', 'astrolabe', 'qizheng', 'qimen-lifetime']);
+const TIMING_SWITCH_METHODS = new Set<Method>(['bazi', 'ziwei', 'astrolabe', 'qizheng', 'qimen-lifetime', 'minglu']);
 
 export function supportsResultTimingMode(method: Method): boolean {
   return TIMING_SWITCH_METHODS.has(method);
@@ -43,47 +42,6 @@ export function buildResultPageInputKey(
 ): string {
   return resultInputKey(method, payload,
     supportsResultTimingMode(method) ? { ...guidance, timingMode: state.selectedTimingMode } : guidance);
-}
-
-export async function calculateMingluForCandidate(
-  payload: Record<string, unknown>,
-  range: NonNullable<PersonalCase['timeReverseBirthRange']>,
-  rules: ReturnType<typeof loadGlobalRules>,
-  timingMode?: FortuneTimingMode,
-) {
-  const [
-    { minglu }, { mingluInput }, { baziBirthRange }, { finalizeMethodPrompt }, { normalizeOutputLanguage },
-  ] = await Promise.all([
-    import('../../../systems/minglu'), import('../../../schemas/birth'), import('../../../schemas/shared'),
-    import('../../../prompt/prompt-finalize'), import('../../../core/output-language'),
-  ]);
-  // The public input accepts either source. Internally Minglu dispatches birthRange
-  // to BaZi and uses birth for the other sections.
-  const input = mingluInput.parse(payload);
-  const birthRange = baziBirthRange.parse(timeReverseRangePayload(range));
-  const { outputLanguage, ...source } = input;
-  const currentTime = input.currentTime ?? new Date().toISOString();
-  const rawResult = await minglu({ ...source, birthRange, currentTime }, undefined, timingMode !== undefined ? { timingMode } : undefined);
-  const explicitPromptMeta = 'promptMeta' in rawResult
-    ? (rawResult as typeof rawResult & { promptMeta?: import('../../../prompt/prompt-meta').PromptMeta }).promptMeta
-    : undefined;
-  const { promptMeta: _pm, ...result } = rawResult as typeof rawResult & { promptMeta?: unknown };
-  const requestedLanguage = normalizeOutputLanguage(outputLanguage);
-  return {
-    ...result,
-    currentTime,
-    promptOptions: input.prompt,
-    outputLanguage: requestedLanguage,
-    prompt: finalizeMethodPrompt('minglu', result.prompt, {
-      question: input.question,
-      inputSource: input,
-      referenceFallbackTime: currentTime,
-      promptOptions: input.prompt,
-      outputLanguage: requestedLanguage,
-      ...(explicitPromptMeta !== undefined ? { promptMeta: explicitPromptMeta } : {}),
-      context: { promptGuidance: rules.prompt },
-    }).prompt,
-  };
 }
 
 export type CompatRetry = { systemId: CompatibilityChartTabId; previous: MultiCompatData };
@@ -117,10 +75,19 @@ export async function calculateResult(
     const cache = state.compatSystemCache.clone();
     const { result } = await waitForCalculation(runMultiCompat({
       person1: person, person2: partner, selectedSystems, relationship, question,
-      options: { flowYear, syncYears, includeClassics, cache, referenceTime, retry },
+      options: {
+        flowYear, syncYears, includeClassics, outputLanguage: state.selectedOutputLanguage,
+        cache, referenceTime, retry, signal, fallbackReferenceTime: state.defaultReferenceTime,
+      },
     }), signal);
     state.compatSystemCache = cache;
-    return { payload: { question, selectedSystems, relationship, prompt: { includeClassics } }, result };
+    return {
+      payload: {
+        question, selectedSystems, relationship, prompt: { includeClassics },
+        ...(state.selectedOutputLanguage !== 'zh-CN' ? { outputLanguage: state.selectedOutputLanguage } : {}),
+      },
+      result,
+    };
   }
 
   if (state.isPersonalHecanMode(method) && person) {
@@ -130,12 +97,16 @@ export async function calculateResult(
     const { result, computedMap, omitted } = await waitForCalculation(runMultiHecan({
       person, selectedSystems, question,
       options: {
-        flowYear, referenceTime, includeClassics, cache, rulesSig: JSON.stringify(rules), applyGlobalRules: true,
+        flowYear, referenceTime, includeClassics, outputLanguage: state.selectedOutputLanguage,
+        cache, signal, fallbackReferenceTime: state.defaultReferenceTime,
+        applyGlobalRules: true,
       },
     }), signal);
     state.hecanSystemCache = cache;
     const payload: Record<string, unknown> = {
       question, selectedSystems, ...(flowYear ? { flowYear } : {}), prompt: { includeClassics },
+      ...(referenceTime ? { referenceTime } : {}),
+      ...(state.selectedOutputLanguage !== 'zh-CN' ? { outputLanguage: state.selectedOutputLanguage } : {}),
     };
     if (includeClassics) {
       payload.hecanSourcePrompts = Object.fromEntries(Object.entries(computedMap).map(
@@ -148,20 +119,29 @@ export async function calculateResult(
   preloadVisualBoardAssets(method);
   let rawPayload: Record<string, unknown>;
   if (ctx.mode === 'personal' && person && isPersonalChartMethod(method)) {
-    rawPayload = buildPersonalChartPayload(person, method, question, { flowYear, referenceTime });
+    const advanced = buildPersonalAdvancedPayloadOptions(method, state.advancedOptions);
+    rawPayload = buildPersonalChartPayload(person, method, question, {
+      flowYear,
+      estimateMingluAtMidpoint: method === 'minglu' && person.birthTimeKind === 'candidate-midpoint',
+      referenceTime: referenceTime || undefined,
+      fallbackReferenceTime: state.defaultReferenceTime || undefined,
+      ...advanced,
+    });
   } else if (ctx.mode === 'compatibility' && person && partner && isCompatibilityChartMethod(method)) {
     rawPayload = buildCompatibilityChartPayload(person, partner, method, question, {
-      relationship, referenceTime, flowYear, syncYears,
+      relationship,
+      referenceTime: referenceTime || undefined,
+      fallbackReferenceTime: state.defaultReferenceTime || undefined,
+      flowYear,
+      syncYears,
     });
   } else {
     rawPayload = { ...ctx.initialPayload, ...(question ? { question } : {}) };
   }
 
-  const payload = ctx.mode === 'compatibility' && isCompatibilityChartMethod(method)
-    ? normalizeCompatibilityPayload(method, rawPayload, includeClassics, rules)
-    : state.applyExplicitClassicsOption(method, applyGlobalRulesToPayload(
-        method, rawPayload, supportsClassicalReferences(method), rules,
-      ) as Record<string, unknown>);
+  const payload = resolveCalculationRequest(method, rawPayload, {
+    includeClassics, outputLanguage: state.selectedOutputLanguage,
+  }, rules);
 
   if (method === 'astrolabe-range' || method === 'qizheng-range') {
     return {
@@ -169,22 +149,18 @@ export async function calculateResult(
       result: await runRangeScanInBackground(method, payload, { signal }) as CalculatedResult['result'],
     };
   }
-  const candidateRange = method === 'minglu' && ctx.mode === 'personal' ? person?.timeReverseBirthRange : undefined;
-  const key = buildResultPageInputKey(method, candidateRange ? { ...payload, candidateRange } : payload, rules.prompt, state);
+  const key = buildResultPageInputKey(method, payload, rules.prompt, state);
   const cached = ctx.mode === 'compatibility'
     ? state.compatSystemCache.get(key) ?? state.resultCache.get(key)
     : ctx.mode === 'personal' ? state.resultCache.get(key) : undefined;
   if (cached) return cached;
-  if (!candidateRange) {
-    const { preloadMethodCalculator } = await waitForCalculation(import('../../../calculate'), signal);
-    await waitForCalculation(preloadMethodCalculator(method), signal);
-  }
+  const { preloadMethodCalculator } = await waitForCalculation(import('../../../calculate'), signal);
+  await waitForCalculation(preloadMethodCalculator(method), signal);
   signal.throwIfAborted();
-  const result = await waitForCalculation<CalculatedResult['result']>(candidateRange
-    ? calculateMingluForCandidate(payload, candidateRange, rules, timingMode)
-    : runCalculateInBackground<CalculatedResult['result']>(method, payload, {
-        promptGuidance: rules.prompt, timingMode, signal,
-      }), signal);
+  const result = await waitForCalculation<CalculatedResult['result']>(
+    runCalculateInBackground<CalculatedResult['result']>(method, payload, {
+      promptGuidance: rules.prompt, timingMode, signal,
+    }), signal);
   state.resultCache.set(key, { payload, result });
   return { payload, result };
 }

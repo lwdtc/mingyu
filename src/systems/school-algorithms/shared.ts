@@ -1,6 +1,8 @@
 import definitions from './definitions.json';
-import { BRANCH_WUXING, isKe, isSheng, STEM_WUXING } from '../ganzhi-foundation';
+import { BRANCH_WUXING, tryGetElementRelation, STEM_WUXING } from '../ganzhi-foundation';
 import { getPath } from '../shared/declarative';
+import { selectedSchools } from '../shared/school-selection';
+import { inputError } from '../../core/domain-error-base';
 
 export interface SchoolVerdictSignals {
   favorableElements?: readonly string[];
@@ -58,13 +60,22 @@ function buildSchoolResult({ label, ruleFocus, findings, structuredVerdict }: De
   } };
 }
 
+export function evaluateSelectedSchools<Id extends string, Evidence>(
+  schools: readonly Id[] | undefined,
+  _fallback: Id,
+  evaluate: Record<Id, () => Evidence>,
+  format: (id: Id, evidence: Evidence) => Omit<SchoolAlgorithmEvaluation, 'school'>,
+): SchoolAlgorithmEvaluation[] {
+  return selectedSchools(schools).map((school) => {
+    if (!Object.hasOwn(evaluate, school)) throw inputError(`未实现该解读流派：${school}`, 'prompt.schools');
+    return { school, ...format(school, evaluate[school]()) };
+  });
+}
+
 export function evaluateSchoolRules<Id extends string>(
   system: keyof typeof definitions, schools: readonly Id[] | undefined, fallback: Id, evaluate: Record<Id, () => Facts>,
 ): SchoolAlgorithmEvaluation[] {
-  return [...new Set(schools ?? [])].map((school) => {
-    const selected = Object.hasOwn(evaluate, school) ? school : fallback;
-    return { school, ...buildSchoolResult(catalog[system][selected], evaluate[selected]()) };
-  });
+  return evaluateSelectedSchools(schools, fallback, evaluate, (id, facts) => buildSchoolResult(catalog[system][id], facts));
 }
 
 export function clampScore(value: number, min = 10, max = 98): number {
@@ -74,13 +85,10 @@ export function clampScore(value: number, min = 10, max = 98): number {
 export const BRANCH_ELEMENT: Record<string, string> = BRANCH_WUXING;
 export const STEM_ELEMENT: Record<string, string> = STEM_WUXING;
 
-export function compareWuxing(subject: string, object: string): '比和' | '主生客' | '客生主' | '主克客' | '客克主' | '未明' {
-  if (!subject || !object) return '未明';
-  if (subject === object) return '比和';
-  if (isSheng(subject, object)) return '主生客';
-  if (isSheng(object, subject)) return '客生主';
-  if (isKe(subject, object)) return '主克客';
-  return isKe(object, subject) ? '客克主' : '未明';
+const hostGuestRelation = { 比和: '比和', 生: '主生客', 被生: '客生主', 克: '主克客', 被克: '客克主' } as const;
+export function compareWuxing(subject: string, object: string) {
+  const relation = tryGetElementRelation(subject, object);
+  return relation ? hostGuestRelation[relation] : '未明';
 }
 
 export { default as schoolNotes } from './notes.json';
@@ -89,4 +97,4 @@ export const signals = (...items: Array<string | false | number | undefined>): s
 function interpolate(template: string, lookup: (path: string) => unknown): string {
   return template.replace(/\{([\w.]+)\}/g, (_, path) => String(lookup(path)));
 }
-export const renderNote = (template: string, facts: Facts): string => interpolate(template, (key) => facts[key]);
+export const renderNote = (template: string, facts: Facts): string => interpolate(template, (path) => getPath(facts, path));

@@ -1,7 +1,7 @@
 import { pillarPositions as positions } from './pillar-labels';
 import { getTenStar } from '../ganzhi-foundation';
 import { isKe, isSheng } from '../calendar';
-import { branchFormationGroups, comparePillars } from './natal-facts';
+import { branchFormationGroups, comparePillars, matchSanhePair } from './natal-facts';
 import type { buildUsefulGodCoverage } from './direction-coverage';
 import type { BaziPillar, PillarName } from './pillars';
 
@@ -22,6 +22,11 @@ export function buildBaziCompatibility(person1: Pillars, person2: Pillars) {
     const a = person1[left], b = person2[right], relations = comparePillars(a, b);
     // 同柱伏吟已包含同支；另列同支以保留地支单独覆盖事实。
     if (a.zhi === b.zhi && !relations.some((item) => item.kind === 'sameBranch')) relations.push({ kind: 'sameBranch', name: '地支同支', values: [a.zhi, b.zhi] });
+    const pair = matchSanhePair(a.zhi, b.zhi);
+    if (pair) {
+      const name = pair.kind === 'banhe' ? `${pair.name}(合${pair.element})` : `拱合(暗拱${pair.element})`;
+      relations.push({ kind: pair.kind, name, element: pair.element, values: [a.zhi, b.zhi] });
+    }
     return { person1Pillar: left, person2Pillar: right, person1GanZhi: a.ganZhi, person2GanZhi: b.ganZhi, relations };
   }));
   const sourcesByBranch = new Map<string, { person: typeof personIds[number]; pillar: PillarName }[]>();
@@ -31,9 +36,12 @@ export function buildBaziCompatibility(person1: Pillars, person2: Pillars) {
     if (sources) sources.push({ person, pillar });
     else sourcesByBranch.set(branch, [{ person, pillar }]);
   }
+  const p1Branches = new Set(positions.map((pillar) => person1[pillar].zhi));
+  const p2Branches = new Set(positions.map((pillar) => person2[pillar].zhi));
   const combinations = branchFormationGroups.flatMap((group) => {
     const members = [...group.members].map((branch) => ({ branch, sources: sourcesByBranch.get(branch) ?? [] }));
     if (members.some((member) => !member.sources.length)) return [];
+    if (members.every((member) => p1Branches.has(member.branch)) || members.every((member) => p2Branches.has(member.branch))) return [];
     if (new Set(members.flatMap((member) => member.sources.map((source) => source.person))).size < 2) return [];
     return [{ name: group.name, element: group.element,
       members: members.map(({ branch, sources }) => ({ branch, sources: sources.map((source) => ({ ...source })) })) }];

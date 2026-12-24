@@ -23,12 +23,10 @@ export function reconstruct(data: LiuyaoData & { evidenceAnalysis?: unknown }) {
     if (!saved || !Array.isArray(saved.lines) || saved.lines.length !== 6 || !saved.lines.every((line) => Array.isArray(line?.changes) && line.changes.length === 3)) {
       throw snapshotTampered('六爻结果缺少有效的蓍草分堆记录。');
     }
-    const splitSource = saved.splitSource ?? (saved.samplingModel === yarrowSamplingModels.simulated ? 'simulated' : undefined);
-    const reconstructed = castYarrow(saved.lines.flatMap((line) => line.changes.map((change) => change.left)), splitSource);
-    if (reconstructed.samplingModel !== saved.samplingModel) throw snapshotTampered('六爻结果的蓍草分堆方式与记录来源不一致。');
-    const yarrow = saved.splitSource === undefined
-      ? (({ splitSource: _omit, ...rest }) => rest)(reconstructed)
-      : reconstructed;
+    if (!Object.hasOwn(yarrowSamplingModels, saved.splitSource) || yarrowSamplingModels[saved.splitSource] !== saved.samplingModel) {
+      throw snapshotTampered('六爻结果的蓍草分堆方式与记录来源不一致。');
+    }
+    const yarrow = castYarrow(saved.lines.flatMap((line) => line.changes.map((change) => change.left)), saved.splitSource);
     cast = { yaos: yarrow.yaos, generation: { method: 'yarrow', yarrow } };
   } else {
     throw snapshotTampered('六爻结果的起卦方式无效。');

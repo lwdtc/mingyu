@@ -1,12 +1,13 @@
 import catalog from './data/chart-catalog.json';
-import { getUtcDateTimeParts } from '../shared/fixed-offset-time';
+import { activeLabels, isQimenScope } from './scope';
+import { BEIJING_TIMEZONE_HOURS, getUtcDateTimeParts, shiftUtcTimestampByTimezone } from '../shared/civil-time';
 import { SANHE_SHENSHA } from '../shared/shensha-tables';
 // 时局计算及证据由 V2 维护；格局和天文证据仍使用旧模块。
 import type { QimenData, QimenScope } from './types';
 import { getClassicPatterns, type ClassicPattern, type PatternContext } from './classic-patterns';
 import type { QimenMethod, QimenCenterPalace, QimenFeipanMode } from './layout';
 import { getQimenJuShu, type QimenJuMethod, type QimenJuShuResult, type QimenTermClock } from './jushu';
-import { getDivinationTime, getSolarTermName, getVoidBranches } from '../calendar';
+import { getDivinationTime, getHistoricalBeijingDateTimeParts, getSolarTermName, getVoidBranches, isPreGregorianReformUtc } from '../calendar';
 import { getMonthQimenJuShu, getYearQimenJuShu } from './year-month';
 import { arrangeJiuGongGe, checkSpecialHourConditions, getDunJiaStem, getZhiFuZhiShiByGanZhi } from './layout';
 import { getQimenPatternTags, buildPatternDetails, buildPalaceInsights } from './patterns';
@@ -28,10 +29,8 @@ function resolveQimenBranchPalace(
   return { branch, palace, name: index.byGong[palace]?.name || `${palace}宫` };
 }
 
-const activeLabels = catalog.activeLabels;
-
 function assertQimenScope(scope: QimenScope): void {
-  if (typeof scope !== 'string' || !Object.hasOwn(activeLabels, scope)) {
+  if (!isQimenScope(scope)) {
     throw new Error(`未知的奇门排盘级别: ${String(scope)}`);
   }
 }
@@ -46,6 +45,28 @@ function mapClassicPatterns(
     summary: p.summary,
     palaces: p.palace ? [p.palace] : [],
   }));
+}
+
+function arrangePeriodBoard(
+  activeGanZhi: string, ju: { isYangDun: boolean; juShu: number }, method: QimenMethod,
+  centerPalace: QimenCenterPalace = 'kun2', feipanMode: QimenFeipanMode = 'star-only',
+) {
+  const { zhiFu, zhiShi } = getZhiFuZhiShiByGanZhi(
+    activeGanZhi, ju, centerPalace, method === 'feipan' ? feipanMode : 'star-only',
+  );
+  const jiuGongGe = arrangeJiuGongGe(ju.isYangDun, ju.juShu, zhiFu, zhiShi,
+    { hour: activeGanZhi }, method, centerPalace, feipanMode);
+  return { zhiFu, zhiShi, jiuGongGe, palaceIndex: indexQimenPalaces(jiuGongGe) };
+}
+
+/** 流年已按真实立春切分，年家格局只依该三元年和布盘法，不另取代表时刻。 */
+export function annualQimenPatterns(
+  year: number, yearGanZhi: string, { method, centerPalace, feipanMode }: QimenData,
+) {
+  const { palaceIndex, ...context } = arrangePeriodBoard(
+    yearGanZhi, getYearQimenJuShu(yearGanZhi, year), method ?? 'zhuanpan', centerPalace, feipanMode,
+  );
+  return mapClassicPatterns(getClassicPatterns({ ...context, yearGanZhi }, palaceIndex));
 }
 
 export function generateQimen(
@@ -71,15 +92,20 @@ export function generateQimen(
   const reference = !referenceDate && timezoneOffsetMinutes === 480
     ? corrected : getDivinationTime(referenceDate ?? customDate);
   const ganzhi = { ...corrected.ganzhi, year: reference.ganzhi.year, month: reference.ganzhi.month };
-  const solar = getUtcDateTimeParts(new Date(timestamp + offsetMs));
-  const referenceSolar = getUtcDateTimeParts(new Date(reference.timestamp + 8 * 3_600_000));
+  const localBeijingEquivalent = shiftUtcTimestampByTimezone(timestamp, timezoneOffsetMinutes / 60 - BEIJING_TIMEZONE_HOURS);
+  const solar = isPreGregorianReformUtc(localBeijingEquivalent)
+    ? getHistoricalBeijingDateTimeParts(localBeijingEquivalent)
+    : getUtcDateTimeParts(new Date(timestamp + offsetMs));
+  const referenceSolar = isPreGregorianReformUtc(reference.timestamp)
+    ? getHistoricalBeijingDateTimeParts(reference.timestamp)
+    : getUtcDateTimeParts(new Date(reference.timestamp + 8 * 3_600_000));
   const jieQi = getSolarTermName(reference.timestamp);
   const activeGanZhi = ganzhi[scope];
   const isYearOrMonth = scope === 'year' || scope === 'month';
 
   const rawJushuResult = isYearOrMonth
     ? getPeriodJu(scope, ganzhi.year, ganzhi.month, solar.year, jieQi, juMethod)
-    : getQimenJuShu(solar, juMethod, referenceSolar, timezoneOffsetMinutes, timeZoneId, options?.termClock);
+    : getQimenJuShu(solar, juMethod, referenceSolar, timezoneOffsetMinutes, timeZoneId, options?.termClock, reference.timestamp);
   const jushuResult: QimenJuShuResult = scope === 'day'
     ? {
         ...rawJushuResult,
@@ -87,27 +113,12 @@ export function generateQimen(
       }
     : rawJushuResult;
   const { isYangDun, juShu, yuan, actualJieQi, jieQi: juTerm } = jushuResult;
-  const { zhiFu, zhiShi } = getZhiFuZhiShiByGanZhi(
-    activeGanZhi,
-    jushuResult,
-    centerPalace,
-    method === 'feipan' ? feipanMode : 'star-only',
-  );
+  const { zhiFu, zhiShi, jiuGongGe, palaceIndex } =
+    arrangePeriodBoard(activeGanZhi, jushuResult, method, centerPalace, feipanMode);
   const specialConditions = scope === 'hour'
     ? checkSpecialHourConditions(activeGanZhi, ganzhi.day)
     : { isLiuJiaHour: false, isLiuGuiHour: false, isShiGanRuMu: false, isWuBuYuShi: false, description: '' };
 
-  const jiuGongGe = arrangeJiuGongGe(
-    isYangDun,
-    juShu,
-    zhiFu,
-    zhiShi,
-    { hour: activeGanZhi },
-    method,
-    centerPalace,
-    feipanMode,
-  );
-  const palaceIndex = indexQimenPalaces(jiuGongGe);
   if (scope === 'day') checkDayRuMu(ganzhi.day, palaceIndex, specialConditions);
   enrichLiuGuiTianWang(specialConditions, palaceIndex);
 
@@ -190,6 +201,7 @@ export function generateQimen(
     zhiShiLandingPalace,
     classicPatterns: classicPatternsRaw,
     voidBranches: yingQiVoidBranches,
+    ganzhi,
   });
 
   const patternCombos = detectQimenPatternCombos({

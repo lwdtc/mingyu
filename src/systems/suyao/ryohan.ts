@@ -1,10 +1,10 @@
 import copy from './suyao-interpretation.json';
 import suyaoDataTables from './suyao-tables.json';
-import { LunarMonth } from 'tyme4ts';
+import { LunarMonth, LunarYear } from 'tyme4ts';
 import { normalizeDegrees, shortestArcDegrees } from '../astronomy/circle-math';
-import type { SanjiuRole, SuyaoDistance, SuyaoMansionInfo, SuyaoOxMergeRule, SuyaoRelationType } from '../suyao';
+import type { SanjiuRole, SuyaoDistance, SuyaoMansionInfo, SuyaoOxMergeRule, SuyaoRelationType, SuyaoLeapMonthPolicy } from '../suyao';
 
-const SUYAO_27_MANSIONS: readonly SuyaoMansionInfo[] = suyaoDataTables.SUYAO_27_MANSIONS as readonly SuyaoMansionInfo[];
+export const SUYAO_27_MANSIONS: readonly SuyaoMansionInfo[] = suyaoDataTables.SUYAO_27_MANSIONS as readonly SuyaoMansionInfo[];
 export const LUNAR_MONTH_MANSION_IDX = [11, 13, 15, 17, 19, 21, 24, 0, 2, 4, 7, 9] as const;
 
 const RYOHAN_INTERVALS = suyaoDataTables.RYOHAN_INTERVALS;
@@ -27,7 +27,10 @@ const reversedPolarity = copy.reversedPolarity as Record<NormalPolarity, NormalP
 
 const stepRoles = suyaoDataTables.sanjiuRoles as readonly SanjiuRole[];
 export const stepRelations = suyaoDataTables.sanjiuRelations as readonly SuyaoRelationType[];
-export const sanjiuRole = (step: number) => step === 9 ? '业' : step === 18 ? '胎' : stepRoles[step % 9];
+export const sanjiuRole = (step: number) => {
+  const d = normalizeDegrees(step, 27);
+  return d === 9 ? '业' : d === 18 ? '胎' : stepRoles[d % 9];
+};
 
 export function sanjiuDistance(step: number) {
   const stepDistance = normalizeDegrees(step, 27);
@@ -68,13 +71,33 @@ export function evaluateSanKuWithRyohan(stepDistance: number, isRyohan: boolean)
 
 export function getSuyaoYearMansion(lunarYear: number, oxMergeRule: SuyaoOxMergeRule = 'dou'): SuyaoMansionInfo {
   const index = ((lunarYear - 2009) % 28 + 28) % 28;
-  return SUYAO_27_MANSIONS[merge28To27Index(index + 7, oxMergeRule)];
+  return { ...SUYAO_27_MANSIONS[merge28To27Index(index + 7, oxMergeRule)] };
 }
 
 export function calculateSuyaoYearFlow(lunarYear: number, natalIndex: number, oxMergeRule: SuyaoOxMergeRule = 'dou') {
   const mansion = getSuyaoYearMansion(lunarYear, oxMergeRule);
-  // 光晴堂旋转宿曜盘，以流年宿为命，顺数至本命宿。
-  return { lunarYear, mansion, relation: evaluateSanKuWithRyohan(natalIndex - mansion.index27, false) };
+  // 旋转宿曜盘，以本命宿为起点，计算流年宿相对本命宿的位置。
+  return { lunarYear, mansion, relation: evaluateSanKuWithRyohan(mansion.index27 - natalIndex, false) };
+}
+
+/** 以带符号的历月保持日期身份。闰月拆分只移动查表月，不改公历范围。 */
+export function suyaoMonthRule(signedMonth: number, day: number, policy: SuyaoLeapMonthPolicy) {
+  const split = signedMonth < 0 && policy === 'split_15';
+  const late = split && day >= 16;
+  const raw = Math.abs(signedMonth);
+  const effectiveMonth = late ? raw % 12 + 1 : raw;
+  const bounds: readonly [number, number] | undefined = split ? (late ? [16, 30] : [1, 15]) : undefined;
+  const key = late ? signedMonth - 12 : signedMonth;
+  const label = (signedMonth < 0 ? '闰' : '') + raw + '月' + (late ? '下半月（按' + effectiveMonth + '月）' : split ? '上半月' : '');
+  return { effectiveMonth, bounds, key, label };
+}
+
+export function suyaoCycleMonths(year: number, policy: SuyaoLeapMonthPolicy) {
+  return LunarYear.fromYear(year).getMonths().flatMap(month => {
+    const signedMonth = month.isLeap() ? -month.getMonth() : month.getMonth();
+    const days = signedMonth < 0 && policy === 'split_15' ? [1, 16] : [1];
+    return days.map(day => ({ signedMonth, ...suyaoMonthRule(signedMonth, day, policy) }));
+  });
 }
 
 export function calculateSuyaoMonthFlow(
@@ -88,7 +111,7 @@ export function calculateSuyaoMonthFlow(
   const rawLunarMonth = Math.abs(signedLunarMonth);
   const lunarMonth = effectiveMonth;
   const isLeapMonth = signedLunarMonth < 0;
-  const mansion = SUYAO_27_MANSIONS[LUNAR_MONTH_MANSION_IDX[lunarMonth - 1]];
+  const mansion = { ...SUYAO_27_MANSIONS[LUNAR_MONTH_MANSION_IDX[lunarMonth - 1]] };
   // 拆分后的后半月采用下一常月的朔日规则，凌犯区间并受实际半月起止日约束。
   const ruleMonth = isLeapMonth ? month.next(lunarMonth === rawLunarMonth ? -1 : 1) : month;
   const ruleWeekday = ruleMonth.getFirstDay().getWeek().getIndex();

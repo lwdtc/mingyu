@@ -4,6 +4,51 @@ export type RuneAett = 'freyr' | 'heimdall' | 'tyr';
 export type RuneSpreadType = 'single' | 'three' | 'five' | 'nine';
 export type ThreeSpreadMode = 'time' | 'situation';
 
+type RuneEvidence = { reversed: boolean; rune: Pick<RuneDefinition, 'aett' | 'elementZh' | 'reversible'> };
+
+const AETT_LABEL: Record<RuneAett, string> = {
+  freyr: '弗雷(行动资源)',
+  heimdall: '海姆达尔(骤变考验)',
+  tyr: '提尔(秩序抉择)',
+};
+
+function summarizeAetts(counts: Record<RuneAett, number>, total: number): string {
+  const aetts = Object.keys(counts) as RuneAett[];
+  const majority = aetts.find((aett) => counts[aett] > total / 2);
+  const missing = total >= 3 ? aetts.filter((aett) => !counts[aett]).map((aett) => AETT_LABEL[aett].split('(')[0]) : [];
+  if (majority) return `埃特重心：${AETT_LABEL[majority]}×${counts[majority]}${missing.length ? `（缺${missing.join('、')}）` : ''}`;
+  if (total && counts.freyr === counts.tyr && counts.freyr === counts.heimdall) return `三埃特各${counts.freyr}枚齐备均衡`;
+  return `埃特分布：${aetts.map((aett) => `${AETT_LABEL[aett]}×${counts[aett]}`).join('、')}，无单一埃特过半`;
+}
+
+export function analyzeRunesAettsAndTension(drawn: readonly RuneEvidence[]) {
+  const aettCounts: Record<RuneAett, number> = { freyr: 0, heimdall: 0, tyr: 0 };
+  const elems = new Set<string>();
+  const elementCounts: Record<string, number> = {};
+  let reversed = 0;
+  let symmetric = 0;
+  for (const d of drawn) {
+    aettCounts[d.rune.aett] += 1;
+    elems.add(d.rune.elementZh);
+    elementCounts[d.rune.elementZh] = (elementCounts[d.rune.elementZh] ?? 0) + 1;
+    if (d.reversed) reversed += 1;
+    if (!d.rune.reversible) symmetric += 1;
+  }
+  const hasFire = elems.has('火') || elems.has('光/火');
+  const hasLight = elems.has('光/火');
+  const hasIceOrWater = elems.has('冰') || elems.has('水') || elems.has('冰/水');
+  const hasEarth = elems.has('土');
+  const hasAir = elems.has('风');
+  const interactions = [
+    hasFire && hasIceOrWater ? (hasLight ? '光火遇冰/水（火与冰水相激·破冰融滞或冷热交锋）' : '火遇冰/水相激（火与冰水相激·破旧冲刷或内耗）') : '',
+    hasFire && hasEarth ? '火土相承（行动力可落地沉淀）' : '',
+    hasAir && hasFire ? '风助火势（推进较速）' : '',
+    hasEarth && (elems.has('水') || elems.has('冰/水')) ? '水土相涵（稳固承载或易生泥滞）' : '',
+    hasAir && (elems.has('冰') || elems.has('冰/水')) ? '风冰凛冽（思绪清醒但偏冷峻）' : '',
+  ].filter(Boolean);
+  return { aettCounts, aettSummary: summarizeAetts(aettCounts, drawn.length), elementCounts, elems, reversed, symmetric, hasFire, hasIceOrWater, interactions };
+}
+
 export interface RuneDefinition {
   number: number;
   id: string;
@@ -35,9 +80,9 @@ export interface DrawnRune {
 
 export const RUNES_SCHOOL_LABELS = {
   'elder-futhark': {
-    label: '古弗萨克传统意象派（Elder Futhark 符义与正逆位）',
-    task: '逐符结合牌位职责、正逆位（对称不可逆符结合默克位警示）与古诺尔斯原义解析处境。',
-    basis: '24 枚古弗萨克卢恩符文核心诗意（Rune Poems）与正逆位传统',
+    label: '古弗萨克传统意象派（Elder Futhark 24 符）',
+    task: '按符位和本盘启用的方向规则解读。对称符的警示属于象征含义，不计作抽得逆位。',
+    basis: '符集取古弗萨克 24 字母。符义参照后世符诗意象，方向和元素采用本工具解读规则。',
   },
   aettir: {
     label: '三埃特与元素流变派（Freyr / Heimdall / Tyr）',
@@ -45,18 +90,6 @@ export const RUNES_SCHOOL_LABELS = {
     basis: 'Elder Futhark 三埃特八分结构与自然元素分布',
   },
 } as const;
-
-export const NON_REVERSIBLE_RUNE_IDS = new Set<string>([
-  'gebo',
-  'hagalaz',
-  'nauthiz',
-  'isa',
-  'jera',
-  'eihwaz',
-  'sowilo',
-  'ingwaz',
-  'dagaz',
-]);
 
 export const ELDER_FUTHARK_RUNES: readonly RuneDefinition[] = [
   { number: 1, id: 'fehu', symbol: 'ᚠ', nameOldNorse: 'Fehu', nameZh: '费胡（财富与牛群）', phonetic: 'f', aett: 'freyr', aettZh: '弗雷埃特（创造与物质）', element: 'fire', elementZh: '火', reversible: true, keywords: ['流动财富', '初始资源', '丰盛馈赠', '行动力'], uprightMeaning: '物质收获、资金流动顺畅、努力得偿所愿、新计划启动的能量储备。', reversedMeaning: '财务损耗、资源错配、贪执守财或进展受阻，需检查收支与投入回报。', merkstaveAdvisory: '警惕因短视或过度执着占有而导致资源停滞。' },
@@ -88,6 +121,7 @@ export const ELDER_FUTHARK_RUNES: readonly RuneDefinition[] = [
 freezeJsonValue(ELDER_FUTHARK_RUNES);
 
 export const RUNE_MAP = new Map<string, RuneDefinition>(ELDER_FUTHARK_RUNES.map((r) => [r.id, r]));
+export const NON_REVERSIBLE_RUNE_IDS = new Set<string>(ELDER_FUTHARK_RUNES.filter((r) => !r.reversible).map((r) => r.id));
 
 export const RUNE_SPREADS: Record<
   RuneSpreadType,

@@ -1,6 +1,6 @@
 import { StudioButton } from './StudioButton';
 import { useMemo, useState, type ComponentProps, type ReactNode } from 'react';
-import { getDefaultPromptTier, LivePromptAiDock, type PromptTier } from './LivePromptAiDock';
+import { getDefaultPromptTier, LivePromptAiDock, type PromptTier } from '../LivePromptAiDock';
 import { BoardDetailCollectorProvider, BoardDetailUnifiedTrigger } from '../boards/shared/BoardPrimitives';
 import { VisualBoard } from '../boards/shared/VisualBoard';
 import { cn } from '../../../lib/utils';
@@ -12,6 +12,7 @@ export interface RitualReadingProps {
   buildPayload: () => Record<string, unknown>;
   question?: string;
   onChangeQuestion?: (next: string) => void;
+  onOpenConnect?: () => void;
   onChangeMode: (next: RitualReadingProps['mode']) => void;
 }
 
@@ -27,7 +28,7 @@ export function LiveStudioDock({ calc, onChangeQuestion, isUpdatingPrompt, ...pr
   ComponentProps<typeof LivePromptAiDock>,
   'rawPromptText' | 'supportsClassics' | 'boardSignature' | 'recordId' | 'onUserEngage' | 'onChangeQuestion' | 'isUpdatingPrompt'
 > & { calc: UseLiveDivinationCalcResult; onChangeQuestion?: (next: string) => void; isUpdatingPrompt?: boolean; }) {
-  return <LivePromptAiDock {...props} rawPromptText={calc.rawPromptText}
+  return <LivePromptAiDock {...props} rawPromptText={calc.rawPromptText} savedResult={calc.result}
     onChangeQuestion={(next) => onChangeQuestion?.(next)} supportsClassics={calc.supportsClassics}
     isUpdatingPrompt={isUpdatingPrompt ?? (calc.loading || calc.updatingPrompt)} boardSignature={calc.boardSignature}
     recordId={calc.recordId} onUserEngage={calc.saveHistoryNow} />;

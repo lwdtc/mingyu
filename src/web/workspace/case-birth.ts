@@ -1,4 +1,5 @@
 import type { Method } from '../../method-meta';
+import { caseReverseRange } from './case-reverse-codec';
 import { lunarBirthToCivilDate } from '../../systems/lunar-birth-date';
 import { listCivilTimeCandidates, type CivilDateTimeParts } from '../../systems/shared/civil-time';
 import { BIRTH_TIME_OPTIONS, enrichPlaceCoordinates, hasInvalidCaseTimeZone, type PersonalCase } from './case-codec';
@@ -19,6 +20,7 @@ type BirthCoordinates = { latitude: number; longitude: number };
 export interface V2BaziBirthPayload extends BirthDate, BirthZone, BirthCalendar, BirthTimeStandard {
   clock: V2BirthClock;
   longitude?: number;
+  applyChinaDst?: boolean;
 }
 export interface V2AstroBirthPayload extends BirthDate, BirthTime, BirthZone, BirthCoordinates {
   name?: string;
@@ -30,6 +32,7 @@ export interface V2AstroBirthPayload extends BirthDate, BirthTime, BirthZone, Bi
 export interface V2QizhengBirthPayload extends BirthDate, BirthTime, BirthZone, BirthTimeStandard, BirthCoordinates {}
 export interface V2QimenLifetimeBirthPayload extends BirthDate, BirthTime, BirthZone, BirthCalendar, BirthTimeStandard {
   longitude?: number;
+  applyChinaDst?: boolean;
 }
 
 export type V2BirthPayload =
@@ -94,6 +97,7 @@ export function resolveCaseTimeZoneFields(
   placeInfo = enrichPlaceCoordinates(person),
   midpoint = person.timeReverseBirthRange ? resolveTimeReverseMidpoint(person.timeReverseBirthRange) : undefined,
 ): BirthZone {
+  if (person.reverseSource) return { timezone: 8 };
   const timeZoneId = person.timeReverseBirthRange ? person.timeReverseBirthRange.timeZoneId : placeInfo.timeZoneId;
   const savedFoldOffset = timeZoneId && person.timezone !== undefined
     ? selectRepeatedCivilTimeOffset(listCaseBirthRepeatedOffsets(person, timeZoneId), person.timezone)
@@ -115,6 +119,11 @@ export function resolveCaseCoordinateAccuracy(
 }
 
 export function readCaseBirthDate(person: Partial<PersonalCase>): BirthDate {
+  const range = caseReverseRange(person);
+  if (range) {
+    const { year, month, day } = resolveTimeReverseMidpoint(range);
+    return { year, month, day };
+  }
   const datePart = (value: string | undefined, max: number) =>
     Math.min(max, Math.max(1, Math.trunc(Number(value) || 1)));
   return {
@@ -140,14 +149,14 @@ export function toV2BirthPayload(
   options: ToV2BirthPayloadOptions = {},
 ): V2BirthPayload {
   if (hasInvalidCaseTimeZone(person)) throw new RangeError(INVALID_CASE_TIME_ZONE_MESSAGE);
-  const range = person.timeReverseBirthRange;
+  const range = caseReverseRange(person);
   const midpoint = range && resolveTimeReverseMidpoint(range);
   const { year, month, day } = midpoint ?? readCaseBirthDate(person);
   const calendar = !midpoint && person.calendar === 'lunar' ? 'lunar' : 'solar';
   const isLeapMonth = calendar === 'lunar' ? Boolean(person.isLeapMonth) : false;
 
   const placeInfo = enrichPlaceCoordinates(person);
-  const longitude = placeInfo.longitude ?? 116.4074;
+  const longitude = range?.longitude ?? placeInfo.longitude ?? 116.4074;
   const latitude = placeInfo.latitude ?? 39.9042;
   const zone = resolveCaseTimeZoneFields(person, placeInfo, midpoint);
   const clock: V2BirthClock = midpoint
@@ -160,7 +169,7 @@ export function toV2BirthPayload(
     minute: representative?.minute ?? 0,
     second: 0,
   };
-  const useTrueSolar = clock.kind === 'exact' && Boolean(person.useTrueSolarTime);
+  const useTrueSolar = clock.kind === 'exact' && (range ? range.timeStandard === 'true-solar' : Boolean(person.useTrueSolarTime));
   const method = options.method;
   const placeBased = (ASTRO_BIRTH_METHODS as readonly string[]).includes(method ?? '');
   const qizheng = (QIZHENG_BIRTH_METHODS as readonly string[]).includes(method ?? '');
@@ -184,6 +193,7 @@ export function toV2BirthPayload(
     calendar,
     ...(calendar === 'lunar' ? { leapMonth: isLeapMonth } : {}),
     ...zone,
+    ...(!range && person.applyChinaDst && !zone.timeZoneId ? { applyChinaDst: true } : {}),
     ...(useTrueSolar ? { timeStandard: 'true-solar' as const, longitude } : { timeStandard: 'civil' as const }),
   };
   if (method === 'qimen-lifetime') {

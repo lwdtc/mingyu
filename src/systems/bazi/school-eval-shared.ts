@@ -1,18 +1,18 @@
 import { shortPillarLabels as pillarLabels } from './pillar-labels';
+import { mingGongLabels } from './rule-summary';
 import tables from './data/school-algorithms-tables.json';
 import {
-  BRANCH_WUXING,
   KE_BY_MAP,
   KE_MAP,
   SHENG_BY_MAP,
   SHENG_MAP,
-  STEM_WUXING,
 } from '../ganzhi-foundation';
-import type { PillarName } from './pillars';
-import type { BaziPatternMode } from './pattern';
+import type { BaziExtraPalaces, BaziPillar, PillarName } from './pillars';
+import type { summarizePattern } from './pattern';
 import type { baziSchoolIds } from './prompt-options';
 import type { SchoolStructuredVerdict, SchoolVerdictSignals } from '../school-algorithms/shared';
 import type { UsefulGodTradeoffAnalysis } from './useful-god';
+import type { StorehouseProfile, UsefulGodClarityProfile } from './useful-god-analysis';
 
 export type BaziSchoolId = (typeof baziSchoolIds)[number];
 export type SchoolVerdict = {
@@ -28,20 +28,9 @@ export const supportTenGods = new Set(tables.supportTenGods);
 export const wealthTenGods = new Set(tables.wealthTenGods);
 
 export interface BaziChartForSchoolEval {
-  pillars: Record<
-    PillarName,
-    {
-      ganZhi: string;
-      gan: string;
-      zhi: string;
-      stemElement?: string;
-      branchElement?: string;
-      tenGod: string;
-      hiddenStems: Array<{ stem: string; tenGod: string }>;
-      voidBranches: string[];
-    }
-  >;
+  pillars: Record<PillarName, BaziPillar>;
   monthCommander: { branch: string; stem: string };
+  shensha?: { entries: Array<{ name: string; basis: Array<{ pillar: string }> }> };
   natalFacts: {
     relations: Array<{ name: string; positions: PillarName[]; values: string[]; element?: string; subtype?: string }>;
     roots: Array<{ position: PillarName; stem: string; status: string }>;
@@ -54,7 +43,16 @@ export interface BaziChartForSchoolEval {
     month: { season: string; commanderStem: string; commanderEffect: string };
   };
   ordinaryPattern: { candidate: string; source: string; selectedStem: string };
-  patternOverview: { pattern: string; source: string; mode?: BaziPatternMode };
+  patternOverview: ReturnType<typeof summarizePattern>;
+  transformation?: {
+    status: string;
+    dayStem: string;
+    partner: string;
+    partnerPosition: PillarName;
+    adjacent: boolean;
+    element: string;
+    pattern: string;
+  } | null;
   patternEvidence?: {
     decision?: {
       status: string;
@@ -63,9 +61,11 @@ export interface BaziChartForSchoolEval {
     } | null;
   };
   climate: {
+    applicability?: string;
     currentJieqi?: string | null;
-    candidates: Array<{ label: string; status: string; mode: string; usefulElement?: string; favorableOrder?: string[] }>;
+    candidates: Array<{ label: string; status: string; mode: string; usefulElement?: string; favorableOrder?: string[]; recommendationStems?: string[] }>;
   };
+  extraPalaces?: BaziExtraPalaces;
   usefulGod: {
     useful: string;
     avoid?: string;
@@ -73,12 +73,34 @@ export interface BaziChartForSchoolEval {
     favorableWuxing: string[];
     unfavorableWuxing: string[];
     incrementStatus: string;
+    clarityProfile?: UsefulGodClarityProfile;
+    storehouseProfile?: StorehouseProfile;
     tradeoffAnalysis?: UsefulGodTradeoffAnalysis;
   };
 }
 
-export function getDayMasterElement(chart: BaziChartForSchoolEval): string {
-  return chart.strength.element || chart.pillars.day.stemElement || STEM_WUXING[chart.pillars.day.gan as keyof typeof STEM_WUXING] || '木';
+export function summarizeMingGongCalibers(chart: BaziChartForSchoolEval) {
+  if (!chart.extraPalaces) return null;
+  const { mingGongCalibers: cal, mingGong: active, shenGong, taiYuan, taiXi } = chart.extraPalaces;
+  const activeLabel = mingGongLabels[cal.method];
+  const favSet = new Set(chart.usefulGod.favorableWuxing);
+  const unfavSet = new Set(chart.usefulGod.unfavorableWuxing);
+  const alignsFav = favSet.has(active.stemElement) || favSet.has(active.branchElement);
+  const hitsUnfav = unfavSet.has(active.stemElement) && unfavSet.has(active.branchElement);
+  const extras = `胎元${taiYuan.ganZhi}(${taiYuan.tenGod})、胎息${taiXi.ganZhi}(${taiXi.tenGod})`;
+  const allSame = cal.traditional.ganZhi === cal.solarPosition.ganZhi && cal.traditional.ganZhi === cal.ziweiSync.ganZhi;
+  const caliberDiff = allSame
+    ? `三口径命宫同落${cal.traditional.ganZhi}(${cal.traditional.tenGod})，紫微同步身宫${cal.ziweiSyncShenGong.ganZhi}`
+    : `古法${cal.traditional.ganZhi}(${cal.traditional.tenGod})／过宫${cal.solarPosition.ganZhi}(${cal.solarPosition.tenGod})／紫微同步命${cal.ziweiSync.ganZhi}(${cal.ziweiSync.tenGod})·身${cal.ziweiSyncShenGong.ganZhi}`;
+  const toneNote = alignsFav ? '，与当前喜用五行相呼应' : hitsUnfav ? '，干支偏临忌神宜防暗耗' : '';
+  return {
+    activeLabel,
+    active,
+    alignsFav,
+    hitsUnfav,
+    allSame,
+    summary: `当前「${activeLabel}」命宫${active.ganZhi}(${active.tenGod})、身宫${shenGong.ganZhi}；${caliberDiff}；${extras}${toneNote}`,
+  };
 }
 
 export function getElementGroups(dayElement: string): { support: string[]; drain: string[] } {
@@ -95,10 +117,8 @@ export function collectChartElements(chart: BaziChartForSchoolEval): Set<string>
   const elems = new Set<string>();
   for (const pos of positions) {
     const p = chart.pillars[pos];
-    const sElem = p.stemElement || STEM_WUXING[p.gan as keyof typeof STEM_WUXING];
-    const bElem = p.branchElement || BRANCH_WUXING[p.zhi as keyof typeof BRANCH_WUXING];
-    if (sElem) elems.add(sElem);
-    if (bElem) elems.add(bElem);
+    elems.add(p.stemElement);
+    elems.add(p.branchElement);
   }
   return elems;
 }

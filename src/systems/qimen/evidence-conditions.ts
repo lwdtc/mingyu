@@ -1,5 +1,6 @@
 import { fillText } from './rule-text';
 import descriptorData from './data/evidence-descriptors.json';
+import { LIUCHONG_MAP, type EarthlyBranch } from '../ganzhi-foundation';
 import type { QimenData } from './types';
 import { TIMING_FACT_LIMITATION, DIRECTION_FACT_LIMITATION } from './evidence-types';
 import type { QimenPalaceEvidence, QimenTimingFact, QimenDirectionFact } from './evidence-types';
@@ -7,8 +8,39 @@ import { unique } from './evidence-palaces';
 
 type TimingKey = 'void' | 'horse' | 'fuyin' | 'fanyin';
 const timingResolvers: Record<TimingKey, (data: QimenData) => string | undefined> = {
-  void: (data) => data.voidPalaces?.length ? unique(data.voidPalaces.map((item) => item.name)).join('、') : undefined,
-  horse: (data) => data.horseStar?.name,
+  void: (data) => {
+    if (!data.voidPalaces?.length) return undefined;
+    const byPalace = new Map<string, string[]>();
+    for (const item of data.voidPalaces) {
+      const list = byPalace.get(item.name) ?? [];
+      if (item.branch && !list.includes(item.branch)) list.push(item.branch);
+      byPalace.set(item.name, list);
+    }
+    return [...byPalace.entries()]
+      .map(([name, bs]) => {
+        const clashes = bs.map((b) => LIUCHONG_MAP[b as EarthlyBranch]).filter(Boolean);
+        const monthB = data.ganzhi?.month?.[1];
+        const dayB = data.ganzhi?.day?.[1];
+        const active = clashes.filter((c) => c === monthB || c === dayB);
+        if (!bs.length) return name;
+        if (active.length) {
+          const tags = [
+            active.some((c) => c === monthB) ? '月' : '',
+            active.some((c) => c === dayB) ? '日' : '',
+          ].filter(Boolean).join('/');
+          return `${name}(${bs.join('')}空，已值${tags}${active.join('/')}冲空，待${bs.join('/')}填实出空)`;
+        }
+        return `${name}(${bs.join('')}空·${bs.join('/')}填实${clashes.length ? `/${clashes.join('/')}冲空` : ''})`;
+      })
+      .join('、');
+  },
+  horse: (data) => data.horseStar
+    ? (() => {
+        const b = data.horseStar.branch as EarthlyBranch | undefined;
+        const cl = b && Object.hasOwn(LIUCHONG_MAP, b) ? LIUCHONG_MAP[b] : undefined;
+        return b ? `${data.horseStar.name}(${b}，待${b}值/${cl ?? ''}冲动)` : data.horseStar.name;
+      })()
+    : undefined,
   fuyin: (data) => data.patternTags?.some((tag) => tag.includes('伏吟')) ? '' : undefined,
   fanyin: (data) => data.patternTags?.some((tag) => tag.includes('反吟')) ? '' : undefined,
 };
@@ -97,7 +129,8 @@ export function buildDirectionFacts(
 }
 
 export function buildCandidateDirectionFacts(candidates: QimenPalaceEvidence[]) {
-  return candidates.slice(0, 4).map((item) => directionFact('candidate', {
+  // 全部外宫均可作为方位映射；飞盘实落中宫仍属宫位证据，不指定外部方向。
+  return candidates.filter(item => item.gong !== 5).map((item) => directionFact('candidate', {
     gong: item.gong, name: item.name, direction: item.direction, use: null,
     reasons: item.sources.map((source) => `候选来源：${source}`),
   }, item));

@@ -1,43 +1,48 @@
 import { useMemo, useState } from 'react';
+import { selectedSmallFortune } from './bazi-selected-fortune';
 import {
-  getCurrentSolarTermMonthIndex, getFlowDayHoursForDay, getFlowMonthDays, getFlowMonthStartMeta,
+  getBaziFlowMonths, getFlowDayHoursForDay, getFlowMonthDays,
   getShichenIndexForBeijingHour,
 } from '../../../../systems/bazi/flow-calendar';
+import { baziFlowYearForPillar, flowYearAtBeijingInstant, type BaziFlowRules } from '../../../../systems/bazi/flow-boundaries';
 import { buildPillarFact } from '../../../../systems/bazi/pillars';
-import { getHistoricalBeijingDateTimeParts, getSolarTermPillarsAt } from '../../../../systems/calendar';
-import { EARTHLY_BRANCHES, getYearMonthList, getYearSixtyCycle, type EarthRule } from '../../../../systems/ganzhi-foundation';
+import { formatCivilDate, parseIsoTimestamp } from '../../../../systems/shared/fixed-offset-time';
+import { cycleCoverage } from '../../../../systems/bazi/decadal-window';
+import { getHistoricalBeijingDateTimeParts } from '../../../../systems/calendar';
+import { EARTHLY_BRANCHES, getYearSixtyCycle, type EarthRule } from '../../../../systems/ganzhi-foundation';
+import type { TenGodDisplayMode } from '../../../../web/workspace/workspace-preferences';
+import { useBoardDisplayPreferences } from '../../../hooks/useWorkspacePreferences';
 import { CycleStrip } from '../shared/CycleStrip';
 import { getWuxing } from '../shared/wuxing';
-import { formatApproxAgeText, formatTenGodAbbr, formatYear, type BaziChartPayload, type BaziShellOptions } from './bazi-data';
+import { formatApproxAgeText, formatTenGod, formatYear, type BaziChartPayload, type BaziShellOptions } from './bazi-data';
 
 type RowKey = 'dayun' | 'year' | 'month' | 'day' | 'hour';
 
 interface Selection {
   cycle: number;
+  anchor: number;
   year: number;
   month: number;
   day: string;
   hour: number;
 }
 
-function dateKey({ year, month, day }: { year: number; month: number; day: number }) {
-  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-}
+const dateKey = formatCivilDate;
 
-function getToday(timestamp: number) {
+function getToday(timestamp: number, rules?: BaziFlowRules) {
   const date = new Date(timestamp + 8 * 3600_000);
-  const { flowYear, monthIndex } = getCurrentSolarTermMonthIndex(date);
+  const flowYear = flowYearAtBeijingInstant(timestamp, rules);
   const year = date.getUTCFullYear();
   return {
-    timestamp, flowYear, year, month: monthIndex,
+    timestamp, flowYear, year,
     day: dateKey({ year, month: date.getUTCMonth() + 1, day: date.getUTCDate() }),
     hour: getShichenIndexForBeijingHour(date.getUTCHours()),
   };
 }
 
-function flowYearAt(timestamp: number): number {
+function flowYearAt(timestamp: number, rules?: BaziFlowRules): number {
   try {
-    return getSolarTermPillarsAt(timestamp).solarTermYear;
+    return flowYearAtBeijingInstant(timestamp, rules);
   } catch {
     return Number(formatYear(timestamp));
   }
@@ -52,35 +57,44 @@ export function useBaziFortune(payload: BaziChartPayload) {
   const earthRule = chart.basis?.earthRule ?? rules?.earthRule;
   const rawGender = payload.input?.gender ?? chart.input?.gender;
   const gender: 'male' | 'female' | undefined = rawGender === 'male' || rawGender === 'female' ? rawGender : undefined;
-  const [today] = useState(() => getToday(Date.now()));
+  const [now] = useState(Date.now);
+  const today = useMemo(() => getToday(now, rules), [now, rules]);
   const locatedDate = located?.timestamp !== undefined ? getHistoricalBeijingDateTimeParts(located.timestamp) : undefined;
   const locatedDay = locatedDate ? dateKey(locatedDate) : '';
-  const birthTimestamp = chart.basis?.utcTimestamp;
-  const birthFlowYear = birthTimestamp !== undefined ? flowYearAt(birthTimestamp) : undefined;
-  const cycleStartYears = useMemo(() => cycles.map((cycle) => flowYearAt(cycle.startTimestamp)), [cycles]);
+  const birthTimestamp = chart.basis?.candidatesBornBy ?? chart.basis?.utcTimestamp;
+  const birthFlowYear = birthTimestamp !== undefined
+    ? baziFlowYearForPillar(Number(formatYear(birthTimestamp)), chart.pillars.year.ganZhi)
+    : undefined;
+  // 年龄以本命柱归年；流运窗口按北京时界。海外正月初一或交节日可能分属两年。
+  const childhoodStartYear = birthTimestamp !== undefined ? flowYearAt(birthTimestamp, rules) : undefined;
+  const cycleStartYears = useMemo(() => cycles.map((cycle) => flowYearAt(cycle.startTimestamp, rules)), [cycles, rules]);
   const firstCycle = cycles[0];
   const childhoodEndYear = firstCycle && birthTimestamp !== undefined && firstCycle.startTimestamp > birthTimestamp
-    ? flowYearAt(firstCycle.startTimestamp - 1) : undefined;
-  const hasChildhood = birthFlowYear !== undefined && childhoodEndYear !== undefined && childhoodEndYear >= birthFlowYear;
-  const foundTodayCycle = cycles.findIndex((cycle) => cycle.startTimestamp <= today.timestamp && today.timestamp < cycle.endTimestamp);
+    ? flowYearAt(firstCycle.startTimestamp - 1, rules) : undefined;
+  const hasChildhood = childhoodStartYear !== undefined && childhoodEndYear !== undefined && childhoodEndYear >= childhoodStartYear;
+  const findCycle = (timestamp: number) => cycles.findIndex(cycle => cycleCoverage(cycle, timestamp) !== 'outside');
+  const foundTodayCycle = findCycle(today.timestamp);
   const todayCycle = foundTodayCycle >= 0
     ? foundTodayCycle
     : hasChildhood && today.timestamp < cycles[0]!.startTimestamp
       ? -1
       : 0;
-  const foundLocatedCycle = located?.cycle ? cycles.findIndex((cycle) => cycle.index === located.cycle!.index) : -1;
-  const initialCycle = located?.inChildhood && hasChildhood
+  const ref = parseIsoTimestamp(payload.sampleTime ?? '');
+  const refTime = Number.isFinite(ref) && birthTimestamp !== undefined && ref >= birthTimestamp ? getToday(ref, rules) : undefined;
+  const foundLocatedCycle = located?.cycle ? cycles.findIndex((cycle) => cycle.index === located.cycle!.index)
+    : refTime ? findCycle(refTime.timestamp) : -1;
+  const initialCycle = (located?.inChildhood || (refTime && firstCycle && refTime.timestamp < firstCycle.startTimestamp)) && hasChildhood
     ? -1
     : foundLocatedCycle >= 0
       ? foundLocatedCycle
       : todayCycle;
   const yearRangeForCycle = (index: number): [number, number] => {
     if (index === -1 && hasChildhood) {
-      return [birthFlowYear, childhoodEndYear];
+      return [childhoodStartYear, childhoodEndYear];
     }
     const cycle = cycles[index];
     if (cycle) {
-      return [cycleStartYears[index], flowYearAt(cycle.endTimestamp - 1)];
+      return [cycleStartYears[index], flowYearAt(cycle.endTimestamp - 1, rules)];
     }
     return [today.flowYear, today.flowYear];
   };
@@ -89,14 +103,13 @@ export function useBaziFortune(payload: BaziChartPayload) {
     return today.flowYear >= minY && today.flowYear <= maxY ? today.flowYear : minY;
   };
   const [selection, setSelection] = useState<Selection>(() => {
-    const year = located?.flowYear ?? yearForCycle(initialCycle);
-    const locatedMonth = located?.month?.ganZhi ? getYearMonthList(year).indexOf(located.month.ganZhi) : -1;
+    const year = located?.flowYear ?? refTime?.flowYear ?? yearForCycle(initialCycle);
     const hourBranch = EARTHLY_BRANCHES.findIndex((branch) => branch === located?.hour?.zhi);
     return {
-      cycle: initialCycle, year, month: locatedMonth >= 0 ? locatedMonth : today.month,
-      day: locatedDay || today.day,
+      cycle: initialCycle, year, month: -1, anchor: located?.timestamp ?? refTime?.timestamp ?? today.timestamp,
+      day: locatedDay || refTime?.day || today.day,
       hour: located?.hour?.zhi === '子' && locatedDate
-        ? getShichenIndexForBeijingHour(locatedDate.hour) : hourBranch >= 0 ? hourBranch : today.hour,
+        ? getShichenIndexForBeijingHour(locatedDate.hour) : hourBranch >= 0 ? hourBranch : refTime?.hour ?? today.hour,
     };
   });
   const activeCycle = selection.cycle >= 0 ? cycles[selection.cycle] : undefined;
@@ -104,11 +117,18 @@ export function useBaziFortune(payload: BaziChartPayload) {
   const yearRange = activeCycle || inChildhood ? yearRangeForCycle(selection.cycle) : ([selection.year, selection.year] as [number, number]);
   const [startYear, endYear] = yearRange;
   const year = selection.year >= startYear && selection.year <= endYear ? selection.year : startYear;
-  const months = useMemo(() => hasFortune ? getYearMonthList(year).map((ganZhi, index) => ({
-    ganZhi, ...getFlowMonthStartMeta(year, index),
-  })) : [], [hasFortune, year]);
-  const month = months[selection.month] ? selection.month : 0;
-  const days = useMemo(() => hasFortune ? getFlowMonthDays(year, month) : [], [hasFortune, year, month]);
+  const clipStart = inChildhood ? birthTimestamp : activeCycle
+    ? Math.max(activeCycle.startTimestamp, birthTimestamp ?? activeCycle.startTimestamp) : undefined;
+  const clipEnd = inChildhood ? firstCycle?.startTimestamp : activeCycle?.endTimestamp;
+  const months = useMemo(() => hasFortune ? getBaziFlowMonths(year, rules,
+    clipStart !== undefined && clipEnd !== undefined ? { startTimestamp: clipStart, endTimestamp: clipEnd } : undefined) : [],
+    [hasFortune, year, rules, clipStart, clipEnd]);
+  const anchor = selection.anchor;
+  const month = months[selection.month] ? selection.month : Math.max(0, months.findIndex(item =>
+    item.startTimestamp <= anchor && anchor < item.endTimestamp));
+  const activeMonth = months[month];
+  const days = useMemo(() => activeMonth
+    ? getFlowMonthDays(activeMonth.year, activeMonth.index, rules, activeMonth) : [], [activeMonth, rules]);
   const activeDay = days.find((day) => day.key === selection.day) ?? days.find((day) => day.key === today.day) ?? days[0];
   const hours = useMemo(() => activeDay?.ganZhi ? getFlowDayHoursForDay(activeDay) : [], [activeDay]);
   const activeHour = hours.find(({ index }) => index === selection.hour) ??
@@ -117,13 +137,13 @@ export function useBaziFortune(payload: BaziChartPayload) {
   const current: Selection = { ...selection, year, month, day: activeDay?.key ?? selection.day, hour: activeHour?.index ?? selection.hour };
   const select = (patch: Partial<Selection>) => setSelection({ ...current, ...patch });
   const reset = () => {
-    setSelection({ cycle: todayCycle, year: yearForCycle(todayCycle), month: today.month, day: today.day, hour: today.hour });
+    setSelection({ anchor: today.timestamp, cycle: todayCycle, year: yearForCycle(todayCycle), month: -1, day: today.day, hour: today.hour });
   };
 
   return {
     chart, fortune, located, cycles, startYear, yearRange, activeCycle, inChildhood, hasChildhood,
-    birthFlowYear, cycleStartYears, annualPillar, year, month, months, days, hours,
-    startAge: fortune?.startAge?.years ?? 0, selectedCycle: selection.cycle, activeDay, activeHour,
+    birthFlowYear, childhoodStartYear, cycleStartYears, annualPillar, year, month, months, days, hours,
+    selectedCycle: selection.cycle, activeDay, activeHour,
     today, locatedDay, select, yearForCycle, reset, hasFortune, earthRule, rules, gender,
   };
 }
@@ -141,12 +161,18 @@ interface FlowItem {
   select: () => void;
 }
 
-export function formatFlowDayChoice(shortDate: string, lunarLabel: string): {
+export function formatFlowDayChoice(shortDate: string, lunarLabel: string, clipped = false): {
   title: string;
   subtitle: string;
   tooltip?: string;
   solarNote?: string;
 } {
+  const cut = clipped ? '时段边界' : '交节';
+  const interval = /^([^（]+)（(\d{2}:\d{2}):\d{2}–(\d{2}:\d{2}):\d{2}）$/u.exec(shortDate);
+  if (interval) return {
+    title: interval[1], subtitle: `${interval[2]}-${interval[3]}`,
+    tooltip: `${shortDate} · ${lunarLabel}`, solarNote: `流日${cut} ${shortDate}`,
+  };
   const match = /^([^（(]+)[（(](\d{2}:\d{2})(?::\d{2})?(起|前)[）)]$/u.exec(shortDate.trim());
   if (!match) return { title: shortDate, subtitle: lunarLabel };
   const [, datePart, hm, bound] = match;
@@ -154,15 +180,16 @@ export function formatFlowDayChoice(shortDate: string, lunarLabel: string): {
     title: datePart!,
     subtitle: `${hm}${bound}`,
     tooltip: `${shortDate} · ${lunarLabel}`,
-    solarNote: `流日交节 ${shortDate}`,
+    solarNote: `流日${cut} ${shortDate}`,
   };
 }
 
-export function formatFlowHourChoice(label: string, range: string): {
+export function formatFlowHourChoice(label: string, range: string, clipped = false): {
   subtitle: string;
   tooltip?: string;
   solarNote?: string;
 } {
+  const cut = clipped ? '时段边界' : '交节';
   if (!range.includes('–')) return { subtitle: range };
   const [start = '', end = ''] = range.split('–');
   const startHM = start.slice(0, 5);
@@ -176,13 +203,13 @@ export function formatFlowHourChoice(label: string, range: string): {
         : range;
   return {
     subtitle: compact,
-    tooltip: `${label} ${range}（交节）`,
-    solarNote: `交节 ${label} ${range}`,
+    tooltip: `${label} ${range}（${cut}）`,
+    solarNote: `${cut} ${label} ${range}`,
   };
 }
 
-function FortuneRow({ id, label, items, dayStem, earthRule }: {
-  id: RowKey; label: string; items: FlowItem[]; dayStem: string; earthRule?: EarthRule;
+function FortuneRow({ id, label, items, dayStem, earthRule, tenGodMode }: {
+  id: RowKey; label: string; items: FlowItem[]; dayStem: string; earthRule?: EarthRule; tenGodMode: TenGodDisplayMode;
 }) {
   return <div className="bazi-fortune-row" data-row-key={id}>
     <div className="bazi-fortune-row-title">{label}</div>
@@ -199,7 +226,7 @@ function FortuneRow({ id, label, items, dayStem, earthRule }: {
           <span className="grid justify-items-center gap-0">{pairs.map(([char, element, tenGod], index) =>
             <span key={index} className="flex items-baseline gap-0.5 leading-tight">
               <span className="font-serif text-sm font-bold leading-tight" data-wuxing={element ?? (ganZhi ? getWuxing(char) : undefined)}>{char}</span>
-              {tenGod && <small className="text-[9.5px] leading-none text-muted-foreground">{formatTenGodAbbr(tenGod)}</small>}
+              {tenGod && <small className="whitespace-nowrap text-[9.5px] leading-none text-muted-foreground">{formatTenGod(tenGod, tenGodMode, 'strip')}</small>}
             </span>)}</span>
         </> };
       })} />
@@ -209,19 +236,23 @@ function FortuneRow({ id, label, items, dayStem, earthRule }: {
 export function BaziFortuneFlow({ flow, approximate, simple = false }: {
   flow: BaziFortune; approximate?: BaziShellOptions['approximateFortune']; simple?: boolean;
 }) {
-  const { cycles, chart, located, yearRange, activeCycle, inChildhood, hasChildhood,
-    birthFlowYear, cycleStartYears, selectedCycle, year, month, months, days, hours, activeDay, activeHour,
-    today, select, reset, earthRule, startAge } = flow;
+  const { tenGodDisplayMode } = useBoardDisplayPreferences();
+  const { cycles, chart, yearRange, activeCycle, inChildhood, hasChildhood,
+    birthFlowYear, childhoodStartYear, cycleStartYears, selectedCycle, year, month, months, days, hours, activeDay, activeHour,
+    today, select, reset, earthRule } = flow;
   if (!flow.hasFortune) return null;
-  const small = located?.smallFortune;
-  const activeDaySolarNote = activeDay ? formatFlowDayChoice(activeDay.shortDate, activeDay.lunarLabel).solarNote : undefined;
-  const activeHourSolarNote = activeHour ? formatFlowHourChoice(activeHour.label, activeHour.range).solarNote : undefined;
+  const birthTimestamp = chart.basis?.candidatesBornBy ?? chart.basis?.utcTimestamp;
+  const todayInChildhood = Boolean(hasChildhood && birthTimestamp !== undefined
+    && today.timestamp >= birthTimestamp && today.timestamp < cycles[0].startTimestamp);
+  const currentCycle = activeCycle
+    ? cycleCoverage(activeCycle, today.timestamp) === 'certain'
+    : inChildhood ? todayInChildhood : true;
+  const activeDaySolarNote = activeDay ? formatFlowDayChoice(activeDay.shortDate, activeDay.lunarLabel, activeDay.clipped).solarNote : undefined;
+  const activeHourSolarNote = activeHour ? formatFlowHourChoice(activeHour.label, activeHour.range, activeDay?.clipped).solarNote : undefined;
   const subtitle = [
-    small?.pillar?.ganZhi
-      ? `小运 ${small.pillar.ganZhi}${small.nominalAge ? `(${small.nominalAge}岁)` : ''}`
-      : '',
+    selectedSmallFortune(flow),
     approximate
-      ? `区间估算起运 ${formatApproxAgeText(approximate.minStartAge)}～${formatApproxAgeText(approximate.maxStartAge)}`
+      ? `全部候选起运 ${formatApproxAgeText(approximate.minStartAge)}～${formatApproxAgeText(approximate.maxStartAge)}，交界按可选范围浏览，仅共同行运标为当前`
       : '',
     activeHourSolarNote || activeDaySolarNote || '',
   ].filter(Boolean).join(' · ');
@@ -229,21 +260,24 @@ export function BaziFortuneFlow({ flow, approximate, simple = false }: {
   const yearCount = Math.max(1, maxYear - minYear + 1);
   const rows: Array<{ id: RowKey; label: string; items: FlowItem[] }> = [
     { id: 'dayun', label: '大运', items: [
-      ...(hasChildhood && birthFlowYear !== undefined ? [{
-        title: String(birthFlowYear), subtitle: '1岁', ganZhi: '',
-        selected: inChildhood, current: Boolean(located?.inChildhood),
-        select: () => select({ cycle: -1, year: flow.yearForCycle(-1) }),
+      ...(hasChildhood && childhoodStartYear !== undefined && birthFlowYear !== undefined ? [{
+        title: String(childhoodStartYear), subtitle: `虚岁${Math.max(1, childhoodStartYear - birthFlowYear + 1)}`, ganZhi: '',
+        selected: inChildhood, current: todayInChildhood,
+        select: () => select({ cycle: -1, year: flow.yearForCycle(-1), month: -1 }),
       }] : []),
       ...cycles.map((cycle, index) => {
         const cycleYear = cycleStartYears[index] ?? Number(formatYear(cycle.startTimestamp));
-        const ageLabel = birthFlowYear !== undefined
-          ? `${Math.max(1, cycleYear - birthFlowYear + 1)}岁`
-          : `${startAge + index * 10}岁`;
+        const latest = cycle.latestStartTimestamp === undefined ? cycleYear : flowYearAt(cycle.latestStartTimestamp, flow.rules);
+        const coverage = cycleCoverage(cycle, today.timestamp);
+        const ageLabel = approximate ? coverage === 'possible' ? '今日待定' : `第${index + 1}步`
+          : birthFlowYear !== undefined
+          ? `虚岁${Math.max(1, cycleYear - birthFlowYear + 1)}`
+          : `第${index + 1}步`;
         return {
-          title: String(cycleYear), subtitle: ageLabel,
+          title: latest === cycleYear ? String(cycleYear) : `${cycleYear}～${latest}`, subtitle: ageLabel,
           ganZhi: cycle.pillar?.ganZhi ?? cycle.ganZhi, god: cycle.pillar?.tenGod, selected: selectedCycle === index,
-          current: located?.cycle?.index === cycle.index,
-          select: () => select({ cycle: index, year: flow.yearForCycle(index) }),
+          current: coverage === 'certain',
+          select: () => select({ cycle: index, year: flow.yearForCycle(index), month: -1 }),
         };
       }),
     ] },
@@ -251,24 +285,25 @@ export function BaziFortuneFlow({ flow, approximate, simple = false }: {
       const value = minYear + index;
       const age = birthFlowYear !== undefined
         ? Math.max(1, value - birthFlowYear + 1)
-        : activeCycle ? startAge + selectedCycle * 10 + index : 1;
-      return { title: String(value), subtitle: `${age}岁`, ganZhi: getYearSixtyCycle(value),
-        selected: year === value, current: today.flowYear === value, select: () => select({ year: value }) };
+        : undefined;
+      return { title: String(value), subtitle: age === undefined ? '' : `虚岁${age}`, ganZhi: getYearSixtyCycle(value),
+        selected: year === value, current: currentCycle && today.flowYear === value, select: () => select({ year: value, month: -1 }) };
     }) },
     { id: 'month', label: '流月', items: months.map((item, index) => ({
       title: `${item.ganZhi[1]}月`, subtitle: `${item.termName} ${item.shortDate}`, ganZhi: item.ganZhi,
-      selected: month === index, current: year === today.flowYear && today.month === index,
+      selected: month === index, current: item.startTimestamp <= today.timestamp && today.timestamp < item.endTimestamp,
       select: () => select({ month: index }),
     })) },
     { id: 'day', label: '流日', items: days.map((day) => {
-      const formatted = formatFlowDayChoice(day.shortDate, day.lunarLabel);
+      const formatted = formatFlowDayChoice(day.shortDate, day.lunarLabel, day.clipped);
       return {
-        title: formatted.title, subtitle: formatted.subtitle, tooltip: formatted.tooltip, ganZhi: day.ganZhi,
-        selected: activeDay?.key === day.key, current: day.key === today.day, select: () => select({ day: day.key }),
+        title: formatted.title, subtitle: formatted.subtitle, tooltip: formatted.tooltip,
+        ganZhi: activeDay?.key === day.key ? activeHour?.dayGanZhi ?? day.ganZhi : day.ganZhi,
+        selected: activeDay?.key === day.key, current: day.key === today.day && day.monthOverlap.startTimestamp <= today.timestamp && today.timestamp < day.monthOverlap.endTimestamp, select: () => select({ day: day.key }),
       };
     }) },
     { id: 'hour', label: '流时', items: hours.map((hour) => {
-      const formatted = formatFlowHourChoice(hour.label, hour.range);
+      const formatted = formatFlowHourChoice(hour.label, hour.range, activeDay?.clipped);
       return {
         title: hour.label, subtitle: formatted.subtitle, tooltip: formatted.tooltip, ganZhi: hour.ganZhi,
         selected: activeHour?.index === hour.index, current: activeDay?.key === today.day && hour.index === today.hour &&
@@ -291,7 +326,7 @@ export function BaziFortuneFlow({ flow, approximate, simple = false }: {
       {(simple ? rows.filter((row) => row.id === 'dayun' || row.id === 'year') : rows)
         .filter(({ items }) => items.length)
         .map(({ id, label, items }) =>
-          <FortuneRow key={id} id={id} label={label} items={items} dayStem={chart.pillars.day.gan} earthRule={earthRule} />)}
+          <FortuneRow key={id} id={id} label={label} items={items} dayStem={chart.pillars.day.gan} earthRule={earthRule} tenGodMode={tenGodDisplayMode} />)}
     </div>
   </section>;
 }

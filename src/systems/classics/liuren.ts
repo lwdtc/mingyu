@@ -13,23 +13,22 @@ const biFaVerses = Object.entries(data.biFaVerses);
 const heavenlyGenerals = Object.entries(data.liurenGenerals);
 
 export interface LiurenGuaTiClassicInput {
-  name: string; sourceTitle: string; sourceQuote: string; sourceUrl?: string;
+  name: string; sourceTitle: string; sourceQuote: string;
   sourceQuoteType?: 'verbatim' | 'paraphrase' | 'pending'; sourceNote?: string; matchedConditions?: string[];
 }
 
 function guaTiExcerpt(fact: LiurenGuaTiClassicInput, schoolLabel: string): ClassicExcerpt {
-  const { sourceTitle, sourceUrl, sourceQuote, sourceNote, matchedConditions } = fact;
+  const { sourceTitle, sourceQuote, sourceNote, matchedConditions } = fact;
   const title = sourceTitle.match(/^《([^》]+)》[·\s]*(.*)$/);
   const [book, ...chapters] = sourceTitle.split('·');
   const chapterPart = title?.[2] || (chapters.length ? chapters.join('·') : '三传课体');
   const quoteType = fact.sourceQuoteType ?? 'pending';
   const edition = quoteType === 'paraphrase'
-    ? `${sourceTitle}（规则口径释义，非逐字原典${sourceUrl ? `；可复查底本：${sourceUrl}` : ''}）`
-    : `${sourceTitle}${sourceUrl ? `（公开底本：${sourceUrl}）` : ''}`;
+    ? `${sourceTitle}（规则口径释义，非逐字原典）`
+    : sourceTitle;
   const provenance: ClassicProvenance = quoteType === 'pending'
     ? { status: 'unverified', note: '出处待核：未声明核验文本性质' }
-    : { status: quoteType === 'paraphrase' ? 'editorial' : sourceUrl ? 'verified' : 'unverified',
-      edition, ...(sourceUrl ? { sourceUrl } : {}) };
+    : { status: quoteType === 'paraphrase' ? 'editorial' : 'verified', edition };
   return classic('guaTi', {
     fact, cleanBook: title?.[1] || book.replace(/[《》]/g, '') || '六壬指南', chapterPart, schoolLabel, quoteType, edition, provenance,
     quote: sourceQuote.replace(/\n+/g, ' '),
@@ -62,10 +61,8 @@ export function selectLiurenClassics({
     ...facts.map((fact) => guaTiExcerpt(fact, schoolLabel)),
     ...(lessonPatterns ?? []).flatMap((name) => lessons.flatMap(([key, entry]) =>
       name?.includes(key) && !facts.some((fact) => fact.name.includes(key)) ? [classic('lesson', { entry, schoolLabel, key })] : [])),
-    ...(lessonPatterns ?? []).flatMap((name) => biFaVerses.flatMap(([key, entry]) => {
-      const hit = name?.includes(key) || (key === '支传干与干传支' && (name?.includes('支传干') || name?.includes('干传支')));
-      return hit && !facts.some((fact) => fact.name.includes(key)) ? [classic('biFa', { entry, schoolLabel, key })] : [];
-    })),
+    ...biFaVerses.flatMap(([key, entry]) =>
+      lessonPatterns?.includes(key) ? [classic('biFa', { entry, schoolLabel, key })] : []),
     ...generalsFound,
     ...classic.match([[matched.size, 'generalPrinciple', { conditionDetail: [...matched].join('、') }]], { schoolLabel }),
   ]);

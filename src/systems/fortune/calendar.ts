@@ -1,53 +1,38 @@
 import reference from './data/calendar-reference.json';
-import { SolarDay, SolarTime } from 'tyme4ts';
-import { classifyAlmanacGodSource, collectFolkTabooGods, getAlmanacSolarDayGods } from '../almanac/gods';
+import { almanacDayFacts } from '../almanac/day-facts';
 import {
   getDailyDirections,
   getDayBranchRelations,
-  getDayDuty,
   getDayTaboos,
-  getDayTwelveStar,
-  getDayTwentyEightStar,
   getSolarDayNineStar,
 } from '../almanac/rules';
-import { getSolarYmdHmsPillars } from '../calendar';
+import { lunarDateDiscrepancy, lunarToCivilDate, resolveBirthClock } from '../birth-time';
+import { getSolarTermName } from '../calendar';
 import { getNayin } from '../ganzhi-foundation';
+import { computeExactAge } from '../minor-guard';
+import { natalCivilDay } from '../shared/natal-age';
+import { createTimezoneOffsetReader } from '../shared/iana-zone';
+import { beijingNoonForDate, formatCivilDate, pad2, parseIsoTimestamp } from '../shared/fixed-offset-time';
 import { calculateWuyunLiuqi, findLiuqiStepAt, formatWuyunLiuqiFacts } from '../wuyun/index';
+import type { FortuneSource } from '../fortune';
 import { remember } from './cache';
 import type { FortuneCalendarContext } from './types';
 
 const WEEKDAYS = reference.WEEKDAYS;
 
-function pad2(n: number): string {
-  return String(n).padStart(2, '0');
-}
-
 const HIGH_WEIGHT_GOOD_GODS = new Set(reference.HIGH_WEIGHT_GOOD_GODS);
 
 function buildCalendarContext(year: number, month: number, day: number): FortuneCalendarContext {
-  const solarDay = SolarDay.fromYmd(year, month, day);
-  const lunar = solarDay.getLunarDay();
-  const noon = SolarTime.fromYmdHms(year, month, day, 12, 0, 0);
-  const noonPillars = getSolarYmdHmsPillars(year, month, day, 12, 0, 0);
-  const utcDay = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
-
-  const yearGz = noonPillars.year;
-  const monthGz = noonPillars.month;
-  const dayGz = noonPillars.day;
+  const { solarDay, lunarDate, noonTimestamp, weekdayIndex, pillars, gods: dayGods, dayOfficer, twelveStar, twentyEightStar: star28 }
+    = almanacDayFacts(year, month, day);
+  const lunarDateWarning = lunarDateDiscrepancy({ year, month, day });
+  const { year: yearGz, month: monthGz, day: dayGz } = pillars;
   const monthBranch = monthGz[1];
   const dayStem = dayGz[0];
   const dayBranch = dayGz[1];
   const { recommends, avoids } = getDayTaboos(monthBranch, dayGz);
   const branchRel = getDayBranchRelations(dayBranch);
-  const star28 = getDayTwentyEightStar(utcDay, dayBranch);
-  const gods = [
-    ...getAlmanacSolarDayGods(solarDay, noon),
-    ...collectFolkTabooGods(lunar.getMonth(), lunar.getDay(), dayGz),
-  ].map((g) => ({
-    name: g.name,
-    luck: g.luck,
-    source: g.source ?? classifyAlmanacGodSource(g.name),
-  }));
+  const gods = dayGods.map(({ name, luck, source }) => ({ name, luck, source }));
   const goodGods = [...new Set(gods.filter((g) => g.luck === '吉' && HIGH_WEIGHT_GOOD_GODS.has(g.name)).map((g) => g.name))];
 
   return {
@@ -55,13 +40,14 @@ function buildCalendarContext(year: number, month: number, day: number): Fortune
     year,
     month,
     day,
-    weekday: WEEKDAYS[utcDay],
-    lunarDate: lunar.toString(),
-    solarTerm: solarDay.getTerm().getName(),
+    weekday: WEEKDAYS[weekdayIndex],
+    lunarDate,
+    ...(lunarDateWarning ? { lunarDateWarning } : {}),
+    solarTerm: getSolarTermName(noonTimestamp),
     ganzhi: { year: yearGz, month: monthGz, day: dayGz },
     nayin: { year: getNayin(yearGz), month: getNayin(monthGz), day: getNayin(dayGz) },
-    dayOfficer: getDayDuty(monthBranch, dayBranch),
-    twelveStar: getDayTwelveStar(monthBranch, dayBranch),
+    dayOfficer,
+    twelveStar,
     twentyEightStar: star28.name,
     twentyEightStarLuck: star28.luck === '吉' ? '吉' : '凶',
     nineStar: getSolarDayNineStar(solarDay).fullName,
@@ -121,4 +107,51 @@ const yearlyWuyun = new Map<number, ReturnType<typeof buildYearlyWuyun>>();
 
 export function getYearlyWuyun(year: number) {
   return remember(yearlyWuyun, year, 16, () => buildYearlyWuyun(year));
+}
+
+// 出生范围右端不含。两小时内至多一次时区跳变；回拨跨日期时首尾可能同日，需同时取跳变两侧。
+function rangeBirthDays(range: NonNullable<FortuneSource['birthRange']>) {
+  const start = parseIsoTimestamp(range.start);
+  const last = parseIsoTimestamp(range.end) - 1000;
+  const instants = new Set([start, last]);
+  if (range.timeZoneId) {
+    const readOffset = createTimezoneOffsetReader(range.timeZoneId);
+    const initial = readOffset(start);
+    if (readOffset(last) !== initial) {
+      let lo = start / 1000, hi = last / 1000;
+      while (hi - lo > 1) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (readOffset(mid * 1000) === initial) lo = mid;
+        else hi = mid;
+      }
+      instants.add(lo * 1000).add(hi * 1000);
+    }
+  }
+  return [...instants].map(t => natalCivilDay(t, range));
+}
+
+export function resolveFortuneSubjectAge(
+  source: Pick<FortuneSource, 'birth' | 'birthRange'>,
+  anchor: { year: number; month: number; day: number },
+  resolvedBirth?: ReturnType<typeof resolveBirthClock>,
+) {
+  const zone = source.birth ?? source.birthRange;
+  const birthDays = (() => {
+    const birth = source.birth;
+    if (birth) {
+      if (birth.clock.kind === 'exact') {
+        const resolved = resolvedBirth ?? resolveBirthClock({ ...birth, ...birth.clock });
+        return [natalCivilDay(resolved.utcTimestamp, birth)];
+      }
+      return [birth.calendar === 'lunar'
+        ? lunarToCivilDate(birth.year, birth.month, birth.day, birth.leapMonth)
+        : { year: birth.year, month: birth.month, day: birth.day }];
+    }
+    return source.birthRange ? rangeBirthDays(source.birthRange) : [];
+  })();
+  // 日月年运均在各自基准日的北京正午采样；计算周岁时将同一瞬时投影回出生地。
+  const reference = zone ? natalCivilDay(beijingNoonForDate(anchor), zone) : anchor;
+  const ages = [...new Set(birthDays.map(b => computeExactAge(b, reference)).filter(age => age >= 0))].sort((a, b) => a - b);
+  const subjectAge = ages[0] ?? null;
+  return { subjectAge, ages, referenceDate: formatCivilDate(reference), isMinor: subjectAge !== null && subjectAge < 16 };
 }

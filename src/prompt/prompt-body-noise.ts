@@ -28,15 +28,10 @@ function translateAstroHouseSystems(text: string): string {
 }
 
 export function cleanTimeSectionBody(body: string): string {
-  let out = replaceText(body, replacements.timeDetails);
-  out = replaceIsoTimestamps(out);
+  let out = replaceIsoTimestamps(body);
   out = replaceText(out, replacements.timePunctuation).trim();
   if (!out || /^[。；;，,\s]*$/.test(out)) return '';
   return out;
-}
-
-export function cleanCastMethodBody(body: string): string {
-  return replaceText(body, replacements.casting).trim();
 }
 
 export function cleanTimezoneNoise(body: string): string {
@@ -45,8 +40,6 @@ export function cleanTimezoneNoise(body: string): string {
 
 function cleanBirthClockNoise(body: string, heading = false): string {
   let out = body;
-  out = out.replace(/[；;，,]?\s*排盘口径[：:][^\n。]+。?/g, '');
-  if (heading) out = out.replace(/[；;，,]?\s*安星日\s*\d{4}-\d{2}-\d{2}[、，,]?\s*时辰索引\s*\d+/g, '');
   out = out.replace(/[；;，,]?\s*时辰索引\s*\d+/g, '');
   const localClockLabel = /出生当地(?:公历)?钟表[：:]/g;
   if (!heading) out = out.replace(localClockLabel, '出生时间：');
@@ -58,7 +51,6 @@ function cleanBirthClockNoise(body: string, heading = false): string {
     heading ? '；出生时间：$1' : '出生时间：$1',
   );
   if (heading) out = out.replace(localClockLabel, '出生时间：');
-  out = out.replace(/日时依据[：:]\s*当地民用时间/g, '');
   out = out.replace(/\bUTC(\d{1,2})\b/g, 'UTC+$1');
   return out;
 }
@@ -81,17 +73,16 @@ export function cleanBodyNoise(header: string, body: string, includeClassics: bo
 
   // 2. 清理时间与口径噪声
   out = cleanBirthClockNoise(out);
-  out = out.replace(/（终点不含）/g, '');
 
   // 3. 清除维基文库 / CC BY-SA 版权声明与链接，并清理残余空括号；
-  //    但开启古籍时，保留典籍依据/典籍片段段落中的出处链接，避免破坏可追溯版本信息。
+  //    开启古籍时保留典籍依据/典籍片段中的版本出处，但同样移除外链与 CC BY-SA 链接。
   const preserveClassicProvenance = includeClassics && CLASSICS_DROP_HEADERS.has(header);
   if (!preserveClassicProvenance) {
     out = out.replace(/\n?经文来源[：:][^\n]*(?:维基文库|CC BY-SA|wikisource|creativecommons)[^\n]*/g, '');
     out = out.replace(/https?:\/\/(?:zh\.wikisource\.org|creativecommons\.org)[^\s)）\n]*/g, '');
   } else {
     out = out.replace(/（?CC BY-SA[^）\n]*）?/gi, '');
-    out = out.replace(/https?:\/\/creativecommons\.org[^\s)）\n]*/g, '');
+    out = out.replace(/https?:\/\/[^\s)）\n]+/g, '');
   }
   out = out.replace(/[（(]\s*[)）]/g, '');
 
@@ -123,8 +114,6 @@ export function cleanBodyNoise(header: string, body: string, includeClassics: bo
   // 大运时间精简到日期
   if (header === '【大运】') {
     out = out.replace(/(\d{4}-\d{2}-\d{2})\s+\d{2}:\d{2}(?::\d{2})?/g, '$1');
-  } else if (header === '【占卜资料】') {
-    out = out.replace(/^历法口径：[^\n]*\n?/gm, '');
   }
 
   return replaceText(out, replacements.last).trim();

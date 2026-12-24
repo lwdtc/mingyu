@@ -1,13 +1,20 @@
-import { createOfflinePackManager, downloadOfflinePack as rawDownloadOfflinePack } from './offline-pack';
 import { withDeadline } from './abort';
 import { toast } from '../components/ui/toast';
 import { warnDev } from './dev-log';
-export { fetchOfflineManifest, hasControlledOfflineShell, inspectOfflinePackStatus } from './offline-pack';
-export function downloadOfflinePack(
-  ...args: Parameters<typeof rawDownloadOfflinePack>
-): ReturnType<typeof rawDownloadOfflinePack> {
+type OfflinePackModule = typeof import('./offline-pack');
+const loadOfflinePack = () => import('./offline-pack');
+export async function fetchOfflineManifest(...args: Parameters<OfflinePackModule['fetchOfflineManifest']>) {
+  return (await loadOfflinePack()).fetchOfflineManifest(...args);
+}
+export async function hasControlledOfflineShell(...args: Parameters<OfflinePackModule['hasControlledOfflineShell']>) {
+  return (await loadOfflinePack()).hasControlledOfflineShell(...args);
+}
+export async function inspectOfflinePackStatus(...args: Parameters<OfflinePackModule['inspectOfflinePackStatus']>) {
+  return (await loadOfflinePack()).inspectOfflinePackStatus(...args);
+}
+export async function downloadOfflinePack(...args: Parameters<OfflinePackModule['downloadOfflinePack']>) {
   const [manifest, scope, onProgress, options] = args;
-  return rawDownloadOfflinePack(manifest, scope, onProgress, {
+  return (await loadOfflinePack()).downloadOfflinePack(manifest, scope, onProgress, {
     onQuotaExceeded: () => toast.error('浏览器存储空间已满，离线下载已暂停。'),
     ...options,
   });
@@ -35,7 +42,8 @@ interface BeforeInstallPromptEvent extends Event {
 const log = (error: unknown) => warnDev('pwa', 'PWA 操作失败', error);
 const workers = () => globalThis.navigator?.serviceWorker;
 const online = () => globalThis.navigator?.onLine !== false;
-const standalone = () => Boolean(globalThis.window?.matchMedia?.('(display-mode: standalone)').matches ||
+const appDisplayModes = '(display-mode: standalone), (display-mode: minimal-ui)';
+const standalone = () => Boolean(globalThis.window?.matchMedia?.(appDisplayModes).matches ||
   (globalThis.navigator as (Navigator & { standalone?: boolean }) | undefined)?.standalone);
 const connection = () => (globalThis.navigator as (Navigator & { connection?: NetworkConnectionLike }) | undefined)?.connection;
 export const PWA_UPDATE_CHECK_INTERVAL_MS = 180_000;
@@ -49,34 +57,39 @@ let lastUpdateCheck = Date.now();
 const inspectedWaiting = new WeakSet<ServiceWorker>();
 const silentlyActivating = new WeakSet<ServiceWorker>();
 
+function documentEntry(doc: Pick<Document, 'querySelectorAll'> | undefined, attribute: 'src' | 'href'): string | null {
+  const script = attribute === 'src';
+  const entries = doc?.querySelectorAll?.(script ? 'script[type="module"][src]' : 'link[rel="stylesheet"][href]');
+  if (!entries) return null;
+  const origin = globalThis.location?.origin ?? 'https://mingyu.local';
+  const pattern = script ? ENTRY_SCRIPT_PATH : /^\/assets\/index-[\w-]+\.css$/;
+  for (const el of Array.from(entries)) {
+    const raw = el.getAttribute?.(attribute);
+    if (!raw) continue;
+    try {
+      const url = new URL(raw, origin);
+      if (pattern.test(url.pathname)) return url.pathname;
+    } catch { /* Ignore malformed links added by extensions. */ }
+  }
+  return null;
+}
+
 export function getCurrentDocumentEntryScript(
   doc: Pick<Document, 'querySelectorAll'> | undefined = globalThis.document,
 ): string | null {
-  const scripts = doc?.querySelectorAll?.('script[type="module"][src]');
-  if (!scripts) return null;
-  const origin = globalThis.location?.origin ?? 'https://mingyu.local';
-  for (const el of Array.from(scripts)) {
-    const rawSrc = el.getAttribute?.('src');
-    if (!rawSrc) continue;
-    try {
-      const { pathname } = new URL(rawSrc, origin);
-      if (ENTRY_SCRIPT_PATH.test(pathname)) return pathname;
-    } catch {
-      if (ENTRY_SCRIPT_PATH.test(rawSrc)) return rawSrc;
-    }
-  }
-  return null;
+  return documentEntry(doc, 'src');
 }
 
 export function shouldSilentlyActivateWaitingWorker(
   entryScript: string | null,
   status: { shell?: unknown; shellAssets?: unknown } | null | undefined,
+  entryStyle: string | null,
 ): boolean {
   return Boolean(
-    entryScript &&
+    entryScript && entryStyle &&
     status?.shell === true &&
     Array.isArray(status.shellAssets) &&
-    status.shellAssets.includes(entryScript),
+    status.shellAssets.includes(entryScript) && status.shellAssets.includes(entryStyle),
   );
 }
 export function allowsBackgroundNetwork(conn?: NetworkConnectionLike | null): boolean {
@@ -107,6 +120,7 @@ let snapshot = serverSnapshot;
 const listeners = new Set<() => void>();
 function updateSnapshot(patch: Partial<PwaSnapshot> = {}) {
   const next = { ...snapshot, ...patch };
+  if (next.isStandalone) installPrompt = null;
   next.canNativeInstall = Boolean(installPrompt);
   next.installPlatform = detectPwaInstallPlatform({ isStandalone: next.isStandalone, hasDeferredPrompt: next.canNativeInstall });
   if (Object.entries(next).every(([key, value]) => snapshot[key as keyof PwaSnapshot] === value)) return;
@@ -126,25 +140,26 @@ async function queryWaitingShellStatus(waiting: ServiceWorker): Promise<{ shell?
     signal.addEventListener('abort', () => resolve(null), { once: true });
     port1.onmessage = ({ data }) => resolve(data as { shell?: unknown; shellAssets?: unknown } | null);
     waiting.postMessage({ type: 'CHECK_OFFLINE_SHELL' }, [port2]);
-  }), undefined, 1500).catch(() => null);
+  }), undefined, 1500).catch(() => null).finally(() => { port1.close(); port2.close(); });
 }
 
 async function inspectWaitingWorker(reg: ServiceWorkerRegistration, waiting: ServiceWorker): Promise<void> {
   if (silentlyActivating.has(waiting)) return;
   const entryScript = workers()?.controller && typeof MessageChannel !== 'undefined' ? getCurrentDocumentEntryScript() : null;
-  if (!entryScript) {
+  const entryStyle = entryScript && documentEntry(globalThis.document, 'href');
+  if (!entryScript || !entryStyle) {
     updateSnapshot({ updateAvailable: reg.waiting === waiting, swReady: Boolean(workers()?.controller) });
     return;
   }
   const status = await queryWaitingShellStatus(waiting);
-  if (reg.waiting !== waiting) return;
-  if (shouldSilentlyActivateWaitingWorker(entryScript, status)) {
-    silentlyActivating.add(waiting);
-    updateSnapshot({ updateAvailable: false, swReady: Boolean(workers()?.controller) });
+  if (reg.waiting !== waiting || silentlyActivating.has(waiting)) return;
+  if (shouldSilentlyActivateWaitingWorker(entryScript, status, entryStyle)) {
     try {
       waiting.postMessage({ type: 'SKIP_WAITING' });
+      silentlyActivating.add(waiting);
+      updateSnapshot({ updateAvailable: false, swReady: Boolean(workers()?.controller) });
+      return;
     } catch (error) { log(error); }
-    return;
   }
   updateSnapshot({ updateAvailable: true, swReady: Boolean(workers()?.controller) });
 }
@@ -179,14 +194,16 @@ export function initPwaLifecycle({ isProd }: { isProd: boolean }): void {
   if (initialized || typeof window === 'undefined') return;
   initialized = true;
   updateSnapshot({ isOnline: online(), isStandalone: standalone() });
-  window.matchMedia?.('(display-mode: standalone)').addEventListener?.('change', () => updateSnapshot({ isStandalone: standalone() }));
+  window.matchMedia?.(appDisplayModes).addEventListener?.('change', () => updateSnapshot({ isStandalone: standalone() }));
   window.addEventListener('beforeinstallprompt', (event) => {
+    if (snapshot.isStandalone) return;
+    const candidate = event as BeforeInstallPromptEvent;
+    if (typeof candidate.prompt !== 'function' || typeof candidate.userChoice?.then !== 'function') return;
     event.preventDefault();
-    installPrompt = event as BeforeInstallPromptEvent;
+    installPrompt = candidate;
     updateSnapshot();
   });
   window.addEventListener('appinstalled', () => {
-    installPrompt = null;
     updateSnapshot({ isStandalone: true });
     toast.success('已安装为独立应用');
     void requestPersistentStorage();
@@ -203,7 +220,9 @@ export function initPwaLifecycle({ isProd }: { isProd: boolean }): void {
   });
   const sw = isProd ? workers() : undefined;
   if (!sw) return;
-  const scheduleWarmup = () => window.setTimeout(() => void prepareOfflinePack(false), online() ? 4000 : 0);
+  const scheduleWarmup = () => {
+    if (standalone() || snapshot.isStandalone) window.setTimeout(() => void prepareOfflinePack(false), 4000);
+  };
   sw.addEventListener('controllerchange', () => {
     if (applyingWorker && sw.controller === applyingWorker) {
       applyingWorker = undefined;
@@ -225,7 +244,7 @@ export function initPwaLifecycle({ isProd }: { isProd: boolean }): void {
 }
 export async function promptNativeInstall(): Promise<'accepted' | 'dismissed' | 'unavailable'> {
   const prompt = installPrompt;
-  if (!prompt) return 'unavailable';
+  if (!prompt || snapshot.isStandalone) return 'unavailable';
   installPrompt = null;
   updateSnapshot();
   try {
@@ -285,11 +304,31 @@ export async function getStorageUsageEstimate(): Promise<{ usageBytes: number; q
     return { usageBytes: usage, quotaBytes: quota, persisted };
   } catch (error) { log(error); return null; }
 }
-const { abortWarmup, prepareOfflinePack, clearOfflinePackCache } = createOfflinePackManager({
-  workers, online, standalone, connection, shouldAllowAutoOfflineWarm, updateSnapshot,
-  onQuotaExceeded: () => toast.error('浏览器存储空间已满，离线下载已暂停。'),
-});
-export { prepareOfflinePack, clearOfflinePackCache };
+let offlinePackManager: ReturnType<OfflinePackModule['createOfflinePackManager']> | undefined;
+
+async function getOfflinePackManager() {
+  const { createOfflinePackManager } = await loadOfflinePack();
+  return offlinePackManager ??= createOfflinePackManager({
+    workers, online, standalone, connection, shouldAllowAutoOfflineWarm, updateSnapshot,
+    onQuotaExceeded: () => toast.error('浏览器存储空间已满，离线下载已暂停。'),
+  });
+}
+
+const abortWarmup = () => offlinePackManager?.abortWarmup();
+
+export async function prepareOfflinePack(manual = true) {
+  if (!manual && (!(standalone() || snapshot.isStandalone) || !online())) return;
+  try {
+    await (await getOfflinePackManager()).prepareOfflinePack(manual);
+  } catch (error) {
+    log(error);
+    updateSnapshot({ offlinePhase: 'paused', offlinePercent: 0 });
+  }
+}
+
+export async function clearOfflinePackCache(...args: Parameters<NonNullable<typeof offlinePackManager>['clearOfflinePackCache']>) {
+  return (await getOfflinePackManager()).clearOfflinePackCache(...args);
+}
 
 export function subscribeServiceWorkerControllerChange(
   listener: () => void,

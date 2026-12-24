@@ -1,3 +1,4 @@
+import { useGlobalRules } from '../shared/PageSchoolSettingsButton';
 import { toast } from '../../../components/ui/toast';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Check, Compass, Plus, Sparkles, Trash2 } from 'lucide-react';
@@ -7,11 +8,12 @@ import { createClientId } from '../../../lib/client-id';
 import type { Method } from '../../../method-meta';
 import { mountains } from '../../../systems/compass';
 import type { PersonalCase } from '../../../web/workspace/cases-store';
+import { readLocalValue } from '../../../web/browser-storage';
 import { type AlmanacParticipantDraft } from '../divination/divination-shared';
 import { FloorPlanOverlayTab } from './FloorPlanOverlayTab';
 import { ResidentialReportView } from './ResidentialReportView';
 import { RoomDirectionPicker } from './RoomDirectionPicker';
-import { computeAnnualFengShuiSha, computeWorkbenchSnapshot } from './fengshui-engine';
+import { computeAnnualFengShuiSha, computeWorkbenchSnapshot, type FengshuiPreview } from './fengshui-engine';
 import { createDefaultHouseProfile, commitHouseProfilesStore, getSimpleDirectionLabel, loadHouseProfilesStore, PROFILES_STORAGE_KEY, parseHouseYear, residentToAlmanacParticipant, subscribeHouseProfilesStore, updateHouseProfile, type HouseProfile, type HouseProfilesStore, type ResidentMember } from './fengshui-store';
 import '../../../styles/fengshui-workbench.css';
 import { HouseOrientationStep } from '../../views/HouseOrientationStep';
@@ -70,7 +72,7 @@ export default function FengShuiWorkbench({ personalCases, onExecuteDivination, 
       const next = await commitHouseProfilesStore(update);
       if (next) {
         // Another tab can commit as soon as the lock is released.
-        const current = window.localStorage.getItem(PROFILES_STORAGE_KEY);
+        const current = readLocalValue(PROFILES_STORAGE_KEY);
         setStore(current === JSON.stringify(next) ? next : loadHouseProfilesStore());
         return true;
       }
@@ -127,7 +129,10 @@ export default function FengShuiWorkbench({ personalCases, onExecuteDivination, 
     return { ...prev, profiles, activeId: prev.activeId === id ? profiles[0]!.id : prev.activeId };
   });
 
-  const snapshot = useMemo(() => computeWorkbenchSnapshot(activeProfile), [activeProfile]);
+  const rules = useGlobalRules();
+  const [preview, setPreview] = useState<FengshuiPreview & { profileId: string }>({ profileId: activeProfile.id });
+  const snapshot = useMemo(() => computeWorkbenchSnapshot(activeProfile, rules, preview.profileId === activeProfile.id ? preview : undefined),
+    [activeProfile, rules, preview]);
   const flowYear = snapshot.rawResidentialResult.data.xuankong?.flow?.year.year ?? activeProfile.flowYear;
   const annualSha = useMemo(() => computeAnnualFengShuiSha(flowYear), [flowYear]);
   const rawFacingDegree = resolveFacingDegree(activeProfile);
@@ -163,6 +168,8 @@ export default function FengShuiWorkbench({ personalCases, onExecuteDivination, 
   return <div className="fengshui-workbench grid min-w-0 gap-3" data-testid="fengshui-workbench">
     {wizardStep === null ? <ResidentialReportView store={store} activeProfile={activeProfile} snapshot={snapshot} facingDegree={facingDegree} onSelectProfile={handleSelectProfile} onEditWizard={setWizardStep}
       onChangeFlowYear={(flowYear) => updateActiveProfile((prev) => ({ ...prev, flowGranularity: 'year', flowYear }))}
+      onPreview={patch => setPreview(current => ({ ...(current.profileId === activeProfile.id ? current : {}), profileId: activeProfile.id, ...patch }))}
+      onChangeFlowConfig={(patch) => updateActiveProfile((prev) => ({ ...prev, ...patch }))}
       onOpenFloorPlanModal={openFloorPlan} onExecuteDivination={onExecuteDivination}
       onOpenAlmanacPreset={onOpenAlmanacPreset} /> : <div className="grid gap-3">
       <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between">

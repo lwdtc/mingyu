@@ -1,7 +1,7 @@
 import tables from './data/pattern-paths.json';
 import { pillarPositions as positions } from './pillar-labels';
 import type { BaziPillar, PillarName } from './pillars';
-import { ordinaryPatternRuleFromLabel, type OrdinaryPatternRule } from './pattern';
+import type { OrdinaryPatternRule } from './pattern';
 import { collectTraditionalRoots } from './strength';
 
 type Pillars = Record<PillarName, BaziPillar>;
@@ -17,11 +17,9 @@ type PatternChain = { label: string; chain: readonly string[] };
 const pathSpecs: Record<string, PatternPath | PatternChain> = tables.paths;
 
 /** 普通格局的已列制化路径；有向链必须由同一柱位的中间干承接。 */
-export function buildPatternPaths(pillars: Pillars, pattern: string, source: string, visible: Endpoint[], harmonies: Array<{ participants: Array<{ position: PillarName }>; blocked: boolean }>, rule?: OrdinaryPatternRule) {
-  if (source !== '普通月令取格候选') return [];
-  const name = rule ?? ordinaryPatternRuleFromLabel(pattern);
-  const table = name && pathsByPattern.get(name);
-  if (!name || !table) return [];
+export function buildPatternPaths(pillars: Pillars, name: OrdinaryPatternRule, visible: Endpoint[], harmonies: Array<{ participants: Array<{ position: PillarName }>; blocked: boolean }>) {
+  const table = pathsByPattern.get(name);
+  if (!table) return [];
   const godsFor = (nameOrGroup: string) => groups[nameOrGroup] ?? [nameOrGroup === 'pattern' ? name : nameOrGroup];
   const day = (): Endpoint => {
     const roots = collectTraditionalRoots(pillars, pillars.day.stemElement);
@@ -60,16 +58,16 @@ export function buildPatternPaths(pillars: Pillars, pattern: string, source: str
     return { key, label, status, reason: `${first.label}：${first.status}；${second.label}：${second.status}${status === '不满足' && first.status === '满足' && second.status === '满足' ? '；两段未由同一柱位的中间干承接' : ''}`, pairs: status === '满足' ? pairs : [] };
   };
   const matched = new Map<string, Path>();
-  const requiredVisible: Readonly<Record<string, string>> = table.requireVisible ?? {};
+  const requiredVisible: Readonly<Record<string, string | undefined>> = table.requireVisible ?? {};
   for (const key of table.paths) {
     const spec = pathSpecs[key];
+    const visibility = requiredVisible[key] ?? (!('chain' in spec) ? spec.visible : undefined);
+    if (visibility && !hasVisible(godsFor(visibility))) continue;
     if ('chain' in spec) {
       const [first, second] = spec.chain.map((step) => matched.get(step)!);
       matched.set(key, chain(key, spec.label, first, second));
       continue;
     }
-    const visibility = requiredVisible[key] ?? spec.visible;
-    if (visibility && !hasVisible(godsFor(visibility))) continue;
     matched.set(key, path(key, spec.label, godsFor(spec.from), godsFor(spec.to)));
   }
   return [...matched.values()];

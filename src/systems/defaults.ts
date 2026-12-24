@@ -29,6 +29,10 @@ export const UNIVERSAL_DEFAULTS = {
     tianGuanMode: 'standard' as const,
     hongYanMode: 'standard' as const,
     tongZiMode: 'standard' as const,
+    deXiuMode: 'single-stem' as const,
+    tianLuoMode: 'standard' as const,
+    sanQiMode: 'standard' as const,
+    guChenMode: 'year-only' as const,
     commanderMode: 'standard' as const,
     earthRule: 'follow-fire' as EarthRule,
   },
@@ -95,19 +99,19 @@ export function resolveBaziRules(rules?: BaziRules) {
     tianGuanMode: rules?.tianGuanMode ?? UNIVERSAL_DEFAULTS.bazi.tianGuanMode,
     hongYanMode: rules?.hongYanMode ?? UNIVERSAL_DEFAULTS.bazi.hongYanMode,
     tongZiMode: rules?.tongZiMode ?? UNIVERSAL_DEFAULTS.bazi.tongZiMode,
+    deXiuMode: rules?.deXiuMode ?? UNIVERSAL_DEFAULTS.bazi.deXiuMode,
+    tianLuoMode: rules?.tianLuoMode ?? UNIVERSAL_DEFAULTS.bazi.tianLuoMode,
+    sanQiMode: rules?.sanQiMode ?? UNIVERSAL_DEFAULTS.bazi.sanQiMode,
+    guChenMode: rules?.guChenMode ?? UNIVERSAL_DEFAULTS.bazi.guChenMode,
     commanderMode: rules?.commanderMode ?? UNIVERSAL_DEFAULTS.bazi.commanderMode,
     earthRule: rules?.earthRule ?? UNIVERSAL_DEFAULTS.bazi.earthRule,
   };
 }
 
 export function resolveZiweiRules(rules?: Partial<ZiweiEngineRules>): ZiweiEngineRules {
-  const leapMonthMode = rules?.leapMonthMode ?? (
-    rules?.fixLeap === false ? 'same' : UNIVERSAL_DEFAULTS.ziwei.leapMonthMode
-  );
   return {
     algorithm: rules?.algorithm ?? UNIVERSAL_DEFAULTS.ziwei.algorithm,
-    fixLeap: leapMonthMode !== 'same',
-    leapMonthMode,
+    leapMonthMode: rules?.leapMonthMode ?? UNIVERSAL_DEFAULTS.ziwei.leapMonthMode,
     mutagenSchool: rules?.mutagenSchool ?? UNIVERSAL_DEFAULTS.ziwei.mutagenSchool,
     brightnessSchool: rules?.brightnessSchool ?? UNIVERSAL_DEFAULTS.ziwei.brightnessSchool,
     kuiYueMode: rules?.kuiYueMode ?? UNIVERSAL_DEFAULTS.ziwei.kuiYueMode,

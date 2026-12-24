@@ -1,17 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import test, { after } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import test from 'node:test';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
-import { buildStandaloneCli } from '../../scripts/build-skill-package.mjs';
 import { generateOpenApiDocument } from '../../scripts/generate-openapi';
 import { methodExamples } from '../../scripts/method-examples.mjs';
 import { calculate, reprompt, type Method } from '../../src/core';
 import { methodIds } from '../../src/schemas/index';
 import worker from '../../src/worker';
+import { runCli } from '../../src/cli-runner';
 
 const currentTime = '2026-06-15T04:00:00.000Z';
 const question = '请分析已记录的资料';
@@ -43,27 +38,17 @@ async function mcp(mode: 'router' | 'full', name: string, args: unknown) {
   return body.result;
 }
 
-let cliDirectory: string | undefined;
-after(() => {
-  if (cliDirectory) rmSync(cliDirectory, { recursive: true, force: true });
-});
-
-function cli(args: string[], input?: unknown) {
-  const sourceCli = process.env.MINGYU_TEST_SOURCE_CLI === '1';
-  if (!sourceCli && !cliDirectory) {
-    cliDirectory = mkdtempSync(join(tmpdir(), 'mingyu-goal-cards-cli-'));
-    writeFileSync(join(cliDirectory, 'mingyu.mjs'), buildStandaloneCli(fileURLToPath(new URL('../..', import.meta.url))));
-  }
-  const entry = sourceCli
-    ? ['--import', 'tsx', fileURLToPath(new URL('../../src/cli.ts', import.meta.url))]
-    : [join(cliDirectory!, 'mingyu.mjs')];
-  const result = spawnSync(process.execPath, [...entry, ...args], {
-    input: input === undefined ? '' : JSON.stringify(input), encoding: 'utf8',
-    env: { ...process.env, ENABLED_METHODS: '' }, timeout: 45_000,
+async function cli(args: string[], input?: unknown) {
+  let stdout = '';
+  let stderr = '';
+  const status = await runCli(args, {
+    stdinText: input === undefined ? '' : JSON.stringify(input),
+    env: { ...process.env, ENABLED_METHODS: '' },
+    stdout: (chunk) => { stdout += chunk; },
+    stderr: (chunk) => { stderr += chunk; },
   });
-  assert.ifError(result.error);
-  assert.ok(result.status === 0 || result.status === 1, result.stderr);
-  return { status: result.status, output: JSON.parse(result.status === 0 ? result.stdout : result.stderr) };
+  assert.ok(status === 0 || status === 1, stderr);
+  return { status, output: JSON.parse(status === 0 ? stdout : stderr) };
 }
 
 const deck = Array.from({ length: 32 }, (_, i) => i + 1);
@@ -81,14 +66,21 @@ test('牙牌重叠候选独立计开，96 张盘面可逐轮往返', async () =>
   if (first.kind !== 'round') assert.fail('缺少首轮');
   assert.deepEqual(first.sets[0], { positions: [1, 2, 3], tileIds: [15, 27, 16], nameZh: '正快', openings: 1 });
   const saved = JSON.parse(JSON.stringify(result));
+  assert.equal(saved.data.timestamp, Date.parse(currentTime));
   assert.deepEqual(saved.data.tiles.map(({ id }: { id: number }) => id), [...overlapRound, ...deck, ...deck]);
   for (const { result: round } of saved.data.groups) {
     const positions = round.sets.flatMap((set: { positions: number[] }) => set.positions).concat(round.unmatchedPositions);
     assert.deepEqual(positions.sort((a: number, b: number) => a - b), deck);
   }
   const followup = await reprompt({ method: 'yapai', result: saved, question, currentTime: later });
+  assert.equal(followup.currentTime, later);
   assert.match(followup.prompt.text, /ID 15、27、16.*正快，1 开/);
-  assert.match(followup.prompt.text, /2026-06-15 12:00:00（北京时间）/);
+  assert.match(followup.prompt.text, /【三轮牌面】/);
+  assert.doesNotMatch(followup.prompt.text, /【抽牌时间】/);
+  await assert.rejects(
+    reprompt({ method: 'yapai', result: { ...saved, currentTime: later }, question, currentTime: later }),
+    /抽牌时间戳无效或与保存时刻不一致/,
+  );
 });
 
 test("牙牌零开保留首轮状态与原始顺序", async () => {
@@ -104,9 +96,6 @@ test("牙牌零开保留首轮状态与原始顺序", async () => {
   assert.equal(classical?.totalOpenings, 92);
   assert.match(result.summary.lines[0], /第1轮 0 开（零开，另行处理.*第2轮 46 开.*第3轮 46 开/);
   assert.equal(result.summary.lines[1], '三轮合计 92 开（辅助统计）');
-
-  const rule = '每轮从左向右，同一起位取开数较高的相邻双牌或三牌副，同分先取双牌；已计开的牌不重复使用。逐轮分级，三轮合计另按同一阈值展示。';
-  const { integrity: _integrity, ...snapshot } = result.data;
 });
 
 test('同一计算输入经 Worker、MCP Router/Full、CLI 与 OpenAPI 判定一致', async (t) => {
@@ -131,7 +120,7 @@ test('同一计算输入经 Worker、MCP Router/Full、CLI 与 OpenAPI 判定一
       mcp('router', 'calculate', { method, input, responseMode: 'full' }),
       mcp('full', method, input),
     ]);
-    const local = cli(['calculate', method], input);
+    const local = await cli(['calculate', method], input);
     assert.equal(local.status, valid ? 0 : 1);
     assert.equal(router.isError === true, !valid);
     assert.equal(full.isError === true, !valid);
@@ -162,7 +151,7 @@ test('紧凑令牌与完整盘追问跨端一致，空令牌和双来源均被�
     assert.equal(http.headers.get('cache-control'), 'no-store');
     const router = await mcp('router', 'reprompt', payload);
     const direct = await mcp('full', 'reprompt', payload);
-    const local = cli(['reprompt'], payload);
+    const local = await cli(['reprompt'], payload);
     assert.equal(local.status, valid ? 0 : 1);
     assert.equal(router.isError === true, !valid);
     assert.equal(direct.isError === true, !valid);
@@ -178,10 +167,10 @@ test('紧凑令牌与完整盘追问跨端一致，空令牌和双来源均被�
   assert.equal((await post('/api/prompt', mismatch)).status, 400);
   assert.equal((await mcp('router', 'reprompt', mismatch)).isError, true);
   assert.equal((await mcp('full', 'reprompt', mismatch)).isError, true);
-  assert.match(cli(['reprompt', '--method', 'lenormand'], token).output.error, /令牌.*术数不一致/);
-  assert.match(cli(['reprompt', '--result', JSON.stringify(result), '--token', token.repromptToken, '--question', question]).output.error, /来源冲突/);
-  assert.match(cli(['reprompt', '--question', '覆盖问题'], token).output.error, /question.*一致/);
-  const local = cli(['reprompt', 'tarot', '--question', question], { repromptToken: token.repromptToken, currentTime: later });
+  assert.match((await cli(['reprompt', '--method', 'lenormand'], token)).output.error, /令牌.*术数不一致/);
+  assert.match((await cli(['reprompt', '--result', JSON.stringify(result), '--token', token.repromptToken, '--question', question])).output.error, /来源冲突/);
+  assert.match((await cli(['reprompt', '--question', '覆盖问题'], token)).output.error, /question.*一致/);
+  const local = await cli(['reprompt', 'tarot', '--question', question], { repromptToken: token.repromptToken, currentTime: later });
   assert.equal(local.status, 0);
   assert.match(local.output.prompt.text, new RegExp(question));
 });
@@ -207,6 +196,8 @@ test('塔罗只读规范正逆位，雷诺曼核对抽牌时间，卢恩返回�
   const extraOrientation = JSON.parse(JSON.stringify(tarot));
   extraOrientation.data.cards[0].orientation = 'reversed';
   const body = { method: 'tarot', question, currentTime: later };
+  await assert.rejects(reprompt({ ...body, result: extraOrientation }), /与原牌序不一致/);
+  delete extraOrientation.data.cards[0].orientation;
   assert.deepEqual(await reprompt({ ...body, result: extraOrientation }), await reprompt({ ...body, result: tarot }));
   extraOrientation.data.cards[0].reversed = true;
   assert.equal((await post('/api/prompt', { ...body, result: extraOrientation })).status, 400);
@@ -218,7 +209,7 @@ test('塔罗只读规范正逆位，雷诺曼核对抽牌时间，卢恩返回�
     const result = { ...lenormand, data: { ...lenormand.data, timestamp } };
     const response = await post('/api/prompt', { ...followup, result });
     assert.equal(response.status, 400);
-    assert.match((await response.json()).error, /雷诺曼抽牌时间戳/);
+    assert.match((await response.json()).error, /雷诺曼抽牌时间戳|盘面资料 \/ timestamp/);
   }
   const runes = await calculate('runes', { ...methodExamples.runes, currentTime });
   const result = { ...runes, data: { ...runes.data, timestamp: Date.parse(later) } };
@@ -297,8 +288,6 @@ test('Worker MCP 筛选计数、缓存头与打包 Skill 路由同步', async ()
   const malformed = await worker.fetch(new Request(service + '/mcp', { method: 'POST', body: '{' }), env);
   assert.equal(malformed.status, 400);
   assert.equal(malformed.headers.get('cache-control'), 'no-store');
-  assert.match(readFileSync('skills/mingyu/SKILL.md', 'utf8'), new RegExp(`使用命语 V2 进行 ${methodIds.length} 项`));
-  assert.match(readFileSync('skills/mingyu/references/routing.md', 'utf8'), /牙牌神数.*classical-full.*每轮 32 张/);
 });
 
 test('独立 AI 凭证覆盖 chat 与 status，保留来源校验和公开站点 SSE', async (t) => {

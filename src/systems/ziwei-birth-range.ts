@@ -1,21 +1,21 @@
-import { SolarTime } from 'tyme4ts';
 import type { z } from 'zod';
+import { civilShichenIndex as timeIndex } from './shared/shichen';
 import { applyBirthSolarCorrection, birthTimezoneMinutes, civilShichenHours, lunarToCivilDate, resolveBirthCivilDay } from './birth-time';
 import type { ziweiIndependentInput } from '../schemas/index';
-import { getCivilDateTimeAtFixedOffset } from './shared/civil-time';
-import { resolveActiveJie } from './calendar';
+import { formatCivilDate, getCivilDateTimeAtFixedOffset } from './shared/civil-time';
+import { resolveActiveJieAt } from './calendar';
 import { termTimestamp } from './bazi/season';
-import { normalizeZiweiRules, type ZiweiEngineRules } from './ziwei/index';
-import { scanDiscreteTimeSegments } from './shared/time-segments';
+import { resolveZiweiRules } from './defaults';
+import type { ZiweiEngineRules } from './ziwei/types';
+import { birthTimeSegments } from './shared/time-segments';
 import { inputError } from '../core/domain-error-base';
 
 type Birth = z.infer<typeof ziweiIndependentInput>['birth'];
 type Clock = ReturnType<typeof getCivilDateTimeAtFixedOffset>;
-const dateKey = (value: Pick<Clock, 'year' | 'month' | 'day'>) => `${value.year}-${String(value.month).padStart(2, '0')}-${String(value.day).padStart(2, '0')}`;
-const timeIndex = (hour: number) => hour === 23 ? 12 : Math.floor((hour + 1) / 2);
+const dateKey = (value: Pick<Clock, 'year' | 'month' | 'day'>) => formatCivilDate(value);
 
 /** 将指定当地日或民用时辰按时区、排盘日期及时辰分成半开整秒区间。 */
-export async function ziweiBirthSegments(birth: Birth, rules: ZiweiEngineRules = normalizeZiweiRules()) {
+export async function ziweiBirthSegments(birth: Birth, rules: ZiweiEngineRules = resolveZiweiRules()) {
   if (birth.clock.kind === 'exact') throw inputError('精确出生不需要时段候选。', 'birth.clock');
   if ((birth.calendar ?? 'solar') !== 'lunar' && birth.leapMonth !== undefined) throw inputError('只有农历可指定闰月。', 'birth.leapMonth');
   let day = { year: birth.year, month: birth.month, day: birth.day };
@@ -29,8 +29,7 @@ export async function ziweiBirthSegments(birth: Birth, rules: ZiweiEngineRules =
   if (window.endUtcMs - window.startUtcMs > 49 * 3_600_000) throw inputError('无法确定当地出生日期的完整时间范围。', 'birth');
   const exactCuts: number[] = [];
   if (rules.yearDivide === 'exact' || rules.horoscopeDivide === 'exact') {
-    const start = getCivilDateTimeAtFixedOffset(new Date(window.startUtcMs), 8);
-    const { jie } = resolveActiveJie(SolarTime.fromYmdHms(start.year, start.month, start.day, start.hour, start.minute, start.second));
+    const { jie } = resolveActiveJieAt(window.startUtcMs);
     for (let term = jie; ; term = term.next(2)) {
       const cutoff = termTimestamp(term);
       if (cutoff >= window.endUtcMs) break;
@@ -53,7 +52,7 @@ export async function ziweiBirthSegments(birth: Birth, rules: ZiweiEngineRules =
   type Segment = { startTimestamp: number; endTimestamp: number; endExclusive: true; timezone: number; localStart: Clock; correctedStart: Clock };
   const segments: Segment[] = [];
   let excludedSeconds = 0;
-  for (const { startTimestamp, endTimestamp, state } of scanDiscreteTimeSegments(window.startUtcMs, window.endUtcMs, at)) {
+  for (const { startTimestamp, endTimestamp, state } of birthTimeSegments(window.startUtcMs, window.endUtcMs, window.civilOffsetAt, at)) {
     if (state.corrected) segments.push({ startTimestamp, endTimestamp, endExclusive: true, timezone: state.timezone, localStart: state.local, correctedStart: state.corrected });
     else excludedSeconds += (endTimestamp - startTimestamp) / 1000;
   }

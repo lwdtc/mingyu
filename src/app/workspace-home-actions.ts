@@ -1,5 +1,7 @@
+import { instantChoices, instantTileId } from './instant-choices';
+import { NO_RESULT_QUESTION } from '../prompt/prompt-question';
+import type { InstantChartType } from '../systems/shared/instant-schools';
 import type { Method } from '../method-meta';
-import type { SynastryRelationship } from '../systems/focus-presets';
 import {
   getActiveCaseId,
   getActiveOrTemporaryCase,
@@ -20,7 +22,7 @@ import {
   type TopDomainId,
   type WorkspaceRouteId,
 } from './workspace-catalog';
-import type { ResultMode, WorkspaceResultRef } from './workspace-router';
+import type { WorkspaceResultRef } from './workspace-router';
 
 export interface HomeActionNavigate {
   (
@@ -50,13 +52,6 @@ export interface HomeExecutionDeps {
   openResult: (ctx: Parameters<ResultPageController['openWithContext']>[0]) => Promise<void>;
 }
 
-const instantCharts = new Map<string, 'bazi' | 'ziwei' | 'astrolabe' | 'qizheng'>([
-  ['instant-bazi', 'bazi'],
-  ['instant-ziwei', 'ziwei'],
-  ['instant-astrolabe', 'astrolabe'],
-  ['instant-qizheng', 'qizheng'],
-] as const);
-
 type CastTime = ReturnType<typeof instantTimeOptions>;
 type CastFields = Record<string, unknown>;
 type CastRecipe = CastFields | ((time: CastTime, numbers: number[]) => CastFields);
@@ -64,7 +59,7 @@ type CastRecipe = CastFields | ((time: CastTime, numbers: number[]) => CastField
 const castRecipes = {
   liuren: (time) => buildInstantDivinationFields('liuren', time),
   qimen: (time) => buildInstantDivinationFields('qimen', time),
-  liuyao: (time) => ({ liuyao: { method: 'coins', ...time }, prompt: { liuyaoTemplate: 'general' } }),
+  liuyao: (time) => ({ liuyao: { method: 'coins', ...time } }),
   jinkoujue: (time) => ({ jinkoujue: { method: 'time', ...time } }),
   taiyi: (time) => ({ taiyi: { scope: 'hour', ...time } }),
   meihua: (time, numbers) => {
@@ -131,16 +126,15 @@ async function calculateHomeCast(
 export async function launchInstantFromHomeAction(
   deps: HomeResultDeps & Pick<HomeExecutionDeps, 'homeInstantTimeStandard' | 'homeInstantPlace'>,
   customQuestion?: string,
-  choice: 'bazi' | 'ziwei' | 'astrolabe' | 'qimen' | 'liuren' | 'qizheng' = 'bazi',
+  choice: InstantChartType | 'qimen' | 'liuren' = 'bazi',
   options?: { autoStartAi?: boolean },
 ): Promise<void> {
   if (!deps.isCurrent()) return;
   const question = customQuestion?.trim() ?? '';
   const { homeInstantTimeStandard: timeStandard, homeInstantPlace } = deps;
-  const { method, payload } = buildInstantPayload(choice, timeStandard, homeInstantPlace, question || '未指定具体问题');
-  const direct = method === 'qimen' || method === 'liuren';
-  await calculateHomeCast(deps, direct ? method : 'instant', payload, question, {
-    type: 'instant', timeStandard, ...(!direct && { instantType: choice as HomeCastDetails['instantType'] }),
+  const { method, payload } = buildInstantPayload(choice, timeStandard, homeInstantPlace, question || NO_RESULT_QUESTION);
+  await calculateHomeCast(deps, method, payload, question, {
+    type: 'instant', timeStandard, ...(choice !== 'qimen' && choice !== 'liuren' && { instantType: choice }),
   }, undefined, options);
 }
 
@@ -155,7 +149,7 @@ export async function quickExecuteHomeTileAction(
   const targetId = itemId === 'random-divination' ? pickRandomHomeCastId() : itemId;
   if (!targetId) return;
 
-  const instantChoice = instantCharts.get(targetId);
+  const instantChoice = instantChoices.find(item => instantTileId(item.type) === targetId)?.type;
   if (instantChoice) {
     await launchInstantFromHomeAction(deps, customQuestion, instantChoice, options);
     return;
@@ -200,11 +194,8 @@ export async function quickExecuteHomeTileAction(
   const fields = typeof recipe === 'function'
     ? recipe(time, (castNumbers ?? []).filter((number) => Number.isInteger(number) && number > 0))
     : recipe;
-  const raw = { question: userQ || '未指定具体问题', ...fields };
+  const raw = { question: userQ || NO_RESULT_QUESTION, ...fields };
   const payload = applyGlobalRulesToPayload(targetId, raw, true) as Record<string, unknown>;
   await calculateHomeCast(deps, targetId, payload, userQ, { type: 'divination', caseId: null },
     () => deps.setCurrentDivinationMethod(targetId), options);
 }
-
-export type HomeExecuteCompatRelationship = SynastryRelationship;
-export type HomeExecuteResultMode = ResultMode;

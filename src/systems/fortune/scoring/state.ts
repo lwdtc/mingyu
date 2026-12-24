@@ -31,6 +31,8 @@ interface DimReason {
 export interface ScoringInput {
   scope: FortuneScope;
   calendar: FortuneCalendarContext;
+  isMinor?: boolean;
+  mixed?: boolean;
   qimen?: FortuneQimenSummary | null;
   bazi?: PersonalBaziSummary | null;
   ziwei?: PersonalZiweiSummary | null;

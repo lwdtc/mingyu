@@ -1,3 +1,4 @@
+import { annualFengShuiOverview, HOURLY_STAR_SCOPE } from '../../../systems/xuankong/rules';
 import { IconLabelButton } from '../shared/IconLabelButton';
 import { fsPalaceCellClass, fsMiniTagClass } from './fengshui-styles';
 import * as React from 'react';
@@ -5,7 +6,8 @@ import {
   AlertTriangle, BedDouble, BookOpen, CalendarDays, ChevronDown, ChevronLeft, ChevronRight,
   ChevronUp, Compass, DoorOpen, Hammer, Home, PencilLine, Sparkles,
 } from 'lucide-react';
-import { Badge, Button, Card, Input } from '../../../components/ui/index';
+import { Badge, Button, Card, DateField, Input, Select } from '../../../components/ui/index';
+import { SegmentedControl } from '../../../components/ui/segmented-control';
 import { FengShuiFactRows } from './FengShuiFactRows';
 import { cn } from '../../../lib/utils';
 import type { Method } from '../../../method-meta';
@@ -14,7 +16,7 @@ import { NinePalaceBoardTab } from './NinePalaceBoardTab';
 import { HouseProfileChips } from './HouseProfileChips';
 import {
   LUOSHU_DIR_BY_EARTH, LUOSHU_GRID_ORDER, NINE_STAR_SHORT, buildPlainLayoutSummary,
-  computeAnnualFengShuiSha, evaluateRoomPlacements, type WorkbenchSnapshot,
+  computeAnnualFengShuiSha, evaluateRoomPlacements, type WorkbenchSnapshot, type FengshuiPreview,
 } from './fengshui-engine';
 import { residentToAlmanacParticipant, type HouseProfile, type HouseProfilesStore } from './fengshui-store';
 
@@ -51,23 +53,30 @@ export interface ResidentialReportViewProps {
   store: HouseProfilesStore; activeProfile: HouseProfile; snapshot: WorkbenchSnapshot;
   facingDegree: number;
   onSelectProfile: (id: string) => void;
+  onPreview?: (patch: FengshuiPreview) => void;
   onEditWizard: (step: 1 | 2 | 3) => void;
   onChangeFlowYear: (year: number) => void;
+  onChangeFlowConfig?: (patch: Partial<Pick<HouseProfile, 'flowGranularity' | 'flowYear' | 'flowDate' | 'flowHour' | 'flowMinute' | 'flowSecond'>>) => void;
   onOpenFloorPlanModal: () => void;
   onExecuteDivination: (method: Method, payload: Record<string, unknown>) => Promise<void> | void;
   onOpenAlmanacPreset: (topic: 'move' | 'renovation', participants: AlmanacParticipantDraft[]) => void;
 }
 
 export function ResidentialReportView({ store, activeProfile, snapshot, facingDegree, onSelectProfile,
-  onEditWizard, onChangeFlowYear, onOpenFloorPlanModal, onExecuteDivination, onOpenAlmanacPreset,
+  onEditWizard, onChangeFlowYear, onChangeFlowConfig, onOpenFloorPlanModal, onExecuteDivination, onOpenAlmanacPreset, onPreview,
 }: ResidentialReportViewProps) {
-  const [selectedMonth, setSelectedMonth] = React.useState<number>(() => new Date().getMonth() + 1);
+  const flow = snapshot.rawResidentialResult.data.xuankong?.flow;
+  const calendarMonth = flow?.month?.date.month;
+  const [selectedMonth, setSelectedMonth] = React.useState<number>(() => calendarMonth ?? new Date().getMonth() + 1);
+  React.useEffect(() => { if (calendarMonth) setSelectedMonth(calendarMonth); }, [calendarMonth]);
   const [showMonthlyTable, setShowMonthlyTable] = React.useState(false);
   const [showProBoard, setShowProBoard] = React.useState(false);
 
   const { roomPlacements, residents } = activeProfile;
-  const flowYear = snapshot.rawResidentialResult.data.xuankong?.flow?.year.year ?? activeProfile.flowYear;
+  const flowYear = flow?.year.year ?? activeProfile.flowYear;
   const annual = React.useMemo(() => computeAnnualFengShuiSha(flowYear), [flowYear]);
+  const calendarYear = flow?.month?.date.year ?? flowYear;
+  const monthReport = React.useMemo(() => calendarYear === flowYear ? annual : computeAnnualFengShuiSha(calendarYear), [annual, calendarYear, flowYear]);
   const plain = React.useMemo(() => buildPlainLayoutSummary(snapshot, annual), [snapshot, annual]);
   const diagnoses = React.useMemo(() => evaluateRoomPlacements(roomPlacements, snapshot), [roomPlacements, snapshot]);
   const participants = residents.map(residentToAlmanacParticipant);
@@ -103,6 +112,20 @@ export function ResidentialReportView({ store, activeProfile, snapshot, facingDe
         <Badge variant={plain.isMatch ? 'good' : 'warn'}>{plain.isMatch ? '人宅相合' : '分层布局'}</Badge>
         <strong className="text-[14px] font-extrabold text-foreground">{plain.headline}</strong>
       </div>
+      {snapshot.chartNotice && <p className={noticeClass}>{snapshot.chartNotice}</p>}
+      {onPreview && snapshot.chartOptions.length > 1 && <label>宅盘预览
+        <Select value={snapshot.selectedChart} onChange={event => onPreview({ chart: event.target.value })}>
+          {snapshot.chartOptions.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+        </Select>
+      </label>}
+      {onPreview && residentAnalyses.filter(a => a.candidateYears.length > 1).map(({ member, selectedBirthYear, candidateYears }) =>
+        <label key={member.id}>{member.name}命卦预览
+          <Select value={String(selectedBirthYear)} onChange={event => onPreview({
+            birthYears: Object.fromEntries(residentAnalyses.map(a => [a.member.id, a.member.id === member.id ? Number(event.target.value) : a.selectedBirthYear])),
+          })}>
+            {candidateYears.map(year => <option key={year} value={year}>{year}年</option>)}
+          </Select>
+        </label>)}
       {moveInCycleNotice && <p className={`${noticeClass} bg-muted text-content-secondary`}>{moveInCycleNotice}</p>}
       {fallbackNotice && <p className={`${noticeClass} fs-report-fallback text-destructive`}>{fallbackNotice}</p>}
     </Card>
@@ -142,7 +165,7 @@ export function ResidentialReportView({ store, activeProfile, snapshot, facingDe
     </EditableReportSection>}
     <Card className="grid gap-3 p-3.5 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <Button type="button" variant="secondary" size="xs" aria-label="上一年"
             onClick={() => onChangeFlowYear(Math.max(1900, annual.year - 1))}>
             <ChevronLeft className="size-3.5" />
@@ -157,12 +180,62 @@ export function ResidentialReportView({ store, activeProfile, snapshot, facingDe
             <ChevronRight className="size-3.5" />
           </Button>
           <strong className="text-sm font-extrabold text-foreground">{annual.year}年（{annual.ganZhi}）动土与旺位</strong>
+          {onChangeFlowConfig ? (
+            <SegmentedControl<'year' | 'date'>
+              value={activeProfile.flowGranularity}
+              options={[{ value: 'year', label: '流年' }, { value: 'date', label: '流日流时' }]}
+              onChange={(flowGranularity) => {
+                const yearNum = Number.parseInt((activeProfile.flowDate || '').slice(0, 4), 10);
+                onChangeFlowConfig({
+                  flowGranularity,
+                  ...(flowGranularity === 'date' && Number.isInteger(yearNum) && yearNum >= 1900 && yearNum <= 2100
+                    ? { flowYear: yearNum }
+                    : {}),
+                });
+              }}
+            />
+          ) : null}
+          {onChangeFlowConfig && activeProfile.flowGranularity === 'date' ? (
+            <>
+              <DateField
+                compact
+                showTodayAction
+                title="流日日期"
+                ariaLabel="流日日期"
+                className="w-auto min-w-36"
+                value={activeProfile.flowDate}
+                onChange={(flowDate) => {
+                  if (!flowDate) return;
+                  const yearNum = Number.parseInt(flowDate.slice(0, 4), 10);
+                  onChangeFlowConfig({
+                    flowGranularity: 'date',
+                    flowDate,
+                    ...(Number.isInteger(yearNum) && yearNum >= 1900 && yearNum <= 2100 ? { flowYear: yearNum } : {}),
+                  });
+                }}
+              />
+              <Input
+                type="time" step={1} aria-label="流时（北京时间，留空按正午定月、不排流时）"
+                title="北京时间，留空按正午定月、不排流时"
+                className="w-auto"
+                value={activeProfile.flowHour === undefined ? '' : [activeProfile.flowHour, activeProfile.flowMinute ?? 0, activeProfile.flowSecond ?? 0]
+                  .map(value => String(value).padStart(2, '0')).join(':')}
+                onChange={(event) => {
+                  const raw = event.target.value;
+                  const [flowHour, flowMinute, flowSecond] = raw ? raw.split(':').map(Number) : [];
+                  onChangeFlowConfig({ flowHour, flowMinute, flowSecond });
+                }}
+              />
+            </>
+          ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {([['move', Home, '搬家择吉'], ['renovation', Hammer, '装修择吉']] as const).map(([topic, Icon, label]) => <IconLabelButton icon={Icon} iconClassName="size-3.5" key={topic} variant="secondary" size="xs"
             onClick={() => onOpenAlmanacPreset(topic, participants)}>{label}</IconLabelButton>)}
         </div>
       </div>
+      {flow?.month && <p>{flow.month.rule}{flow.day?.rule}</p>}
+      {flow?.hour && <p>{HOURLY_STAR_SCOPE}</p>}
       <div className={reportGrid}>
         {([{
           title: '今年忌装修动土', tone: 'bg-destructive/5 text-destructive',
@@ -182,7 +255,7 @@ export function ResidentialReportView({ store, activeProfile, snapshot, facingDe
           <span>{showMonthlyTable ? '收起月度飞星' : '展开月度飞星'}</span>
           <MonthlyChevron className="size-3.5" />
         </Button>
-        {showMonthlyTable && <MonthlyPalaces annual={annual} snapshot={snapshot} month={selectedMonth} onMonthChange={setSelectedMonth} />}
+        {showMonthlyTable && <MonthlyPalaces annual={monthReport} snapshot={snapshot} month={selectedMonth} onMonthChange={setSelectedMonth} />}
       </div>
     </Card>
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -198,18 +271,23 @@ export function ResidentialReportView({ store, activeProfile, snapshot, facingDe
 function MonthlyPalaces({ annual, snapshot, month, onMonthChange }: {
   annual: ReturnType<typeof computeAnnualFengShuiSha>; snapshot: WorkbenchSnapshot; month: number; onMonthChange: (month: number) => void;
 }) {
-  const plate = annual.monthlyPlates.find((plate) => plate.month === month) ?? annual.monthlyPlates[0]!;
+  const plates = annual.monthlyPlates.filter(plate => plate.month === month);
   return <div className="mt-2.5 grid gap-2.5">
+    <p>{annual.year} 年公历月内按实际交节时刻分段，含起不含止。立春起同时换年盘。</p>
     <div className="fs-month-strip grid grid-cols-6 gap-1.5 max-[680px]:grid-cols-4">
-      {annual.monthlyPlates.map(({ month: value, monthBranch, fiveEarth }) => <button key={value} type="button" onClick={() => onMonthChange(value)}
+      {Array.from({ length: 12 }, (_, idx) => idx + 1).map(value => <button key={value} type="button" onClick={() => onMonthChange(value)}
         className={cn('fs-month-btn flex cursor-pointer flex-col items-center gap-0.5 rounded-lg border border-border bg-popover px-1 py-1.5 text-xs', month === value && 'is-active')}>
-        <strong>{`${value}月(${monthBranch})`}</strong>
-        <span className="text-[10px] text-muted-foreground">{`五黄:${LUOSHU_DIR_BY_EARTH[fiveEarth]}`}</span>
+        <strong>{value}月</strong>
+        <span className="text-[10px] text-muted-foreground">{annual.monthlyPlates.filter(p => p.month === value).map(p => p.monthBranch).join('→')}</span>
       </button>)}
     </div>
+    {plates.map(plate => {
+      const { annualPalaces } = annualFengShuiOverview(plate.yearPlate);
+      return <React.Fragment key={plate.startTimestamp}>
+    <p>{plate.span} · {plate.yearPlate.year} 年盘 · {plate.monthGanZhi}月 · 五黄{LUOSHU_DIR_BY_EARTH[plate.fiveEarth]}</p>
     <div className="fs-nine-grid grid grid-cols-3 gap-2">
       {LUOSHU_GRID_ORDER.map((earth) => {
-        const { avoidDigging, tone, direction, palaceName, star, tag } = annual.annualPalaces.find((p) => p.earth === earth)!;
+        const { avoidDigging, tone, direction, palaceName, star, tag } = annualPalaces.find((p) => p.earth === earth)!;
         const monthStar = plate.plate[earth - 1]!;
         const xuankong = snapshot.palaces.find((p) => p.earth === earth)?.xuankong;
         const warn = avoidDigging || monthStar === 5 || monthStar === 2;
@@ -228,5 +306,7 @@ function MonthlyPalaces({ annual, snapshot, month, onMonthChange }: {
         </div>;
       })}
     </div>
+    </React.Fragment>;
+    })}
   </div>;
 }

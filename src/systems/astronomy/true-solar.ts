@@ -1,5 +1,6 @@
 import { Astronomy } from './engine';
 import { inputError } from '../../core/domain-error-base';
+import { trueSolarBeijingTimestamp } from '../shared/resolved-instant';
 
 /** 真实 UTC 瞬时及经度换算为北京时间口径的真太阳时钟表。 */
 export function trueSolarTime(date: Date, longitude: number) {
@@ -8,11 +9,15 @@ export function trueSolarTime(date: Date, longitude: number) {
   const time = Astronomy.MakeTime(date);
   const geocentric = Astronomy.GeoVector(Astronomy.Body.Sun, time, true);
   const equator = Astronomy.EquatorFromVector(Astronomy.RotateVector(Astronomy.Rotation_EQJ_EQD(time), geocentric));
-  const utcMinutes = (date.getTime() / 60_000) % 1440;
+  const utcMinutes =
+    date.getUTCHours() * 60 +
+    date.getUTCMinutes() +
+    date.getUTCSeconds() / 60 +
+    date.getUTCMilliseconds() / 60_000;
   const difference = (Astronomy.SiderealTime(time) - equator.ra) * 60 + 720 - utcMinutes;
   const equationOfTimeMinutes = ((((difference + 720) % 1440) + 1440) % 1440) - 720;
   const longitudeCorrectionMinutes = (longitude - 120) * 4;
   const totalCorrectionMinutes = equationOfTimeMinutes + longitudeCorrectionMinutes;
-  const effectiveTimestamp = Math.floor((date.getTime() + totalCorrectionMinutes * 60_000) / 1000) * 1000;
+  const effectiveTimestamp = trueSolarBeijingTimestamp(date.getTime(), longitude, equationOfTimeMinutes);
   return { longitude, longitudeCorrectionMinutes, equationOfTimeMinutes, totalCorrectionMinutes, effectiveTimestamp };
 }

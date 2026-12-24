@@ -129,6 +129,8 @@ try {
     '命盘输入表单未渲染',
   );
   // 为依赖精准时分的紫微运限录入实际出生时间。
+  assert.equal(await clickByText('label', '精准时间与出生地'), true);
+  await waitFor(`Boolean(document.querySelector('button[aria-label="精准时分"]'))`, '精准出生时间模式未启用');
   await evaluate(`document.querySelector('button[aria-label="精准时分"]')?.click()`);
   await waitFor(
     `Boolean(document.querySelector('input[aria-label="选择精准出生时分快捷输入"]'))`,
@@ -142,11 +144,21 @@ try {
   await evaluate(`document.querySelector('input[aria-label="选择精准出生时分快捷输入"]')
     .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
   await waitFor(`Boolean(document.querySelector('button[data-time-value="14:30"]'))`, '精准时分未保存');
+  assert.equal(await clickByText('label', '真太阳时'), true);
   assert.equal(await clickByText('button', '开始排盘'), true);
   await waitFor(
     "Boolean(document.querySelector('.workspace-result-page-shell:not([hidden]) .board-view svg, .workspace-result-page-shell:not([hidden]) .board-view > *'))",
     '八字结果盘面未渲染',
   );
+  const openPromptEditor = async () => {
+    await waitFor("[...document.querySelectorAll('button')].some((b) => b.textContent === '预览与编辑提示词')", '提示词编辑入口未显示');
+    assert.equal(await clickByText('button', '预览与编辑提示词'), true);
+    await waitFor("[...document.querySelectorAll('button')].some((b) => !b.disabled && b.textContent.startsWith('预览提示词'))", '提示词预览入口未就绪');
+    assert.equal(await clickByText('button', '预览提示词'), true);
+    await waitFor("(document.querySelector('.workspace-prompt-preview-body pre')?.textContent ?? '').length > 40", '提示词未加载');
+  };
+  assert.equal(await evaluate("Boolean(document.querySelector('.workspace-prompt-preview-body pre'))"), false);
+  await openPromptEditor();
 
   const hasBazhaiInPersonalNav = await evaluate(`(() => {
     return [...document.querySelectorAll('.workspace-result-navigation button')].some((b) =>
@@ -161,7 +173,7 @@ try {
       .find((button) => button.textContent?.includes('紫微'));
     if (!next) return false;
     next.click();
-    return document.querySelector('.workspace-prompt-preview-body pre')?.textContent === '' &&
+    return !document.querySelector('.workspace-prompt-preview-body pre')?.textContent &&
       document.querySelector('button.is-hero-copy')?.disabled === true;
   })()`), true, '切盘时旧提示词和复制入口应同步失效');
   const yearTrigger = 'button[role="combobox"][aria-label="选择推运年份"]';
@@ -173,6 +185,17 @@ try {
       (document.querySelector('.workspace-prompt-preview-body pre')?.textContent ?? '').includes('2028')`,
     '切换流年年份后未更新 2028 岁运',
   );
+  await evaluate("[...document.querySelectorAll('summary')].find((item) => item.textContent.includes('高级推运与周期扫描')).click()");
+  const dailyRange = '[role="combobox"][aria-label="选择手动流日区间"]';
+  await waitFor(`Boolean(document.querySelector('${dailyRange}'))`, '展开后未加载高级推运设置');
+  await evaluate(`document.querySelector('${dailyRange}').click()`);
+  assert.equal(await clickByText('[role="listbox"] [role="option"]', '整周（7天）'), true);
+  const dateTrigger = 'button[aria-label="流日起始日期"]';
+  await waitFor(`Boolean(document.querySelector('${dateTrigger}'))`, '流日日期入口未显示');
+  assert.equal(await evaluate("performance.getEntriesByType('resource').some(({ name }) => name.includes('/date-field-dialog-'))"), false);
+  await evaluate(`document.querySelector('${dateTrigger}').click()`);
+  await waitFor("Boolean(document.querySelector('input[aria-label=\"流日起始日期快捷输入\"]'))", '点击后未加载日期选择器');
+  assert.equal(await clickByText('[role="dialog"] button', '取消'), true);
 
   // 3b. 双人合盘：合盘场景切换与分析侧重点联动验证
   assert.equal(await clickByText('.workspace-topbar-tab', '命盘排盘'), true);
@@ -183,6 +206,7 @@ try {
   );
   assert.equal(await clickByText('button', '事业合伙'), true);
   assert.equal(await clickByText('button', '开始合盘'), true);
+  await openPromptEditor();
   await waitFor(
     "Boolean(document.querySelector('.workspace-result-page-shell:not([hidden])') && !document.querySelector('.compat-overview-board-shell') && (document.querySelector('.workspace-prompt-preview-body pre')?.textContent ?? '').includes('【合伙重点】'))",
     '双人合盘默认未进入单盘或未使用事业合伙场景',
@@ -216,6 +240,7 @@ try {
     '出生范围扫描表单未就绪',
   );
   assert.equal(await clickByText('button', '开始扫描'), true);
+  await openPromptEditor();
   await waitFor(
     "Boolean(document.querySelector('.workspace-result-page-shell:not([hidden])') && (document.querySelector('.workspace-prompt-preview-body pre')?.textContent ?? '').length > 40)",
     '出生范围扫描结果未打开',
@@ -233,9 +258,35 @@ try {
   await waitFor("Boolean([...document.querySelectorAll('button')].some((b) => b.textContent?.includes('天文历法')))", '天文历法入口按钮未加载');
   assert.equal(await clickByText('button', '天文历法'), true);
   await waitFor("Boolean(document.querySelector('[role=\"dialog\"] .workspace-calendar-page .almanac-astro-panel'))", '天文历法弹窗未加载');
+  const astro = '[role="dialog"] .workspace-calendar-page .almanac-astro-panel';
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector('${astro} .culture-tools-tabbar')).display`),
+    'grid', '天文历法未加载工具页样式');
+  assert.equal(await clickByText(astro + ' button', '公农历互查'), true);
+  await waitFor(`document.querySelector('${astro} dl')?.textContent.includes('香港天文台')`, '未显示公农历双表结果');
+  const setConversionDate = async (values) => {
+    for (const [index, value] of values.entries()) {
+      await evaluate(`(() => {
+        const field = document.querySelectorAll('${astro} input[inputmode="numeric"]')[${index}];
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, '${value}');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+    }
+  };
+  await setConversionDate([2057, 9, 28]);
+  assert.equal(await clickByText(astro + ' button', '立即换算'), true);
+  await waitFor(`document.querySelector('${astro} dl')?.textContent.includes('相差一天')`, '未显示 2057 年历表分歧');
+  await evaluate(`(() => {
+    const field = document.querySelector('${astro} select');
+    field.value = 'lunar';
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await setConversionDate([2033, 11, 1]);
+  await evaluate(`document.querySelector('${astro} input[type="checkbox"]').click()`);
+  assert.equal(await clickByText(astro + ' button', '立即换算'), true);
+  await waitFor(`document.querySelector('${astro} dl')?.textContent.includes('2033-12-22')`, '闰十一月初一反查公历失败');
   assert.equal(await clickByText('[role="dialog"] .workspace-calendar-page .almanac-astro-panel button', '天文时间尺度'), true);
   await waitFor(
-    "(() => { const t = document.querySelector('[role=\"dialog\"] .workspace-calendar-page .almanac-astro-panel')?.textContent ?? ''; return t.includes('JD_TT') || t.includes('近似地球力学时'); })()",
+    "(() => { const t = document.querySelector('[role=\"dialog\"] .workspace-calendar-page .almanac-astro-panel')?.textContent ?? ''; return t.includes('JD_TT') && t.includes('JD_UT1') && t.includes('换算依据'); })()",
     '天文时间尺度计算结果未展示',
   );
   assert.equal(
@@ -314,6 +365,7 @@ try {
   assert.equal(await clickByText('button', '一键连摇'), true);
   await waitFor("document.querySelector('.manual-progress-pill')?.textContent === '6 / 6'", '六爻未完成 6 爻连摇');
   assert.equal(await clickByText('button', '开始占卜'), true);
+  await openPromptEditor();
   await waitFor(
     "Boolean(document.querySelector('.workspace-result-page-shell:not([hidden])') && (document.querySelector('.workspace-prompt-preview-body pre')?.textContent ?? '').length > 40)",
     '六爻占卜结果未生成',
@@ -336,6 +388,7 @@ try {
   await openUtilitiesTab('万年历');
   await waitFor("Boolean(document.querySelector('.almanac-topic-grid'))", '择吉事项选择器未加载');
   assert.equal(await clickByText('button', '开始择日'), true);
+  await openPromptEditor();
   await waitFor(
     "Boolean(document.querySelector('.workspace-result-page-shell:not([hidden])') && (document.querySelector('.workspace-prompt-preview-body pre')?.textContent ?? '').length > 40)",
     '择吉日历结果未生成',
@@ -376,6 +429,7 @@ try {
     if (btn) btn.click();
   })()`);
   assert.equal(await clickByText('button', 'AI 解读'), true);
+  await openPromptEditor();
   await waitFor(
     "Boolean(document.querySelector('.workspace-result-page-shell:not([hidden])') && (document.querySelector('.workspace-prompt-preview-body pre')?.textContent ?? '').length > 40)",
     '阳宅风水结果未生成',
@@ -400,6 +454,127 @@ try {
     const shot = await send('Page.captureScreenshot', { format: 'png' });
     await writeFile(process.env.MINGYU_BROWSER_SCREENSHOT, Buffer.from(shot.data, 'base64'));
   }
+
+  // 7. 用可控事件隔离浏览器本身的安装策略。
+  await send('Page.enable');
+  await send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `window.addEventListener('beforeinstallprompt', event => {
+      if (event.isTrusted) { event.preventDefault(); event.stopImmediatePropagation(); }
+    }, true);`,
+  });
+  const systemTheme = value => send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-color-scheme', value }],
+  });
+  await evaluate("localStorage.removeItem('mingyu-theme-mode')");
+  await systemTheme('dark');
+  await send('Page.navigate', { url: new URL('/me', pageUrl).toString() });
+  const picker = '[data-testid="me-page"] [aria-label="主题模式"]';
+  const selected = `document.querySelector('${picker} [aria-pressed="true"]')?.textContent`;
+  const scheme = 'getComputedStyle(document.documentElement).colorScheme';
+  // 检查与设置提示相同的 Tailwind 组合，防止手动主题只改变页面底色。
+  const noticeColor = () => evaluate(`(() => {
+    const probe = document.createElement('span');
+    probe.className = 'text-emerald-700 dark:text-emerald-400';
+    document.body.append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  })()`);
+  await waitFor(`${selected} === '自动' && ${scheme} === 'dark'`, '初次访问应默认跟随系统深色');
+  const darkNotice = await noticeColor();
+  assert.equal(await clickByText(picker + ' button', '浅色'), true);
+  await waitFor(`${scheme} === 'light' && localStorage.getItem('mingyu-theme-mode') === 'light'`, '浅色覆盖未保存');
+  const lightNotice = await noticeColor();
+  assert.notEqual(lightNotice, darkNotice, '手动浅色未覆盖系统深色的局部配色');
+  assert.equal(await clickByText(picker + ' button', '自动'), true);
+  await waitFor(`${scheme} === 'dark' && !document.documentElement.hasAttribute('data-theme')`, '自动模式未解除浅色覆盖');
+  await systemTheme('light');
+  await waitFor(`${selected} === '自动' && ${scheme} === 'light'`, '系统切换浅色后未自动跟随');
+  assert.equal(await noticeColor(), lightNotice);
+
+  const mePage = '[data-testid="me-page"]';
+  const installVisible = `document.querySelector('${mePage}').textContent.includes('添加到主屏幕')`;
+  assert.equal(await evaluate(installVisible), false);
+  await evaluate("window.dispatchEvent(new Event('beforeinstallprompt'))");
+  assert.equal(await evaluate(installVisible), false);
+  await evaluate(`window.dispatchEvent(Object.assign(new Event('beforeinstallprompt', { cancelable: true }), {
+    prompt: async () => { window.installCalls = (window.installCalls || 0) + 1; },
+    userChoice: Promise.resolve({ outcome: 'dismissed', platform: 'web' }),
+  }))`);
+  await waitFor(installVisible, '收到有效安装提示后未显示入口');
+  assert.equal(await clickByText(mePage + ' button', '添加到主屏幕'), true);
+  await waitFor(`window.installCalls === 1 && !${installVisible}`, '安装提示使用后未隐藏入口');
+
+  // 设置与个人中心应共用偏好，刷新后也要保留显式选择。
+  const settings = '.workspace-settings-modal';
+  const settingsPicker = settings + ' [aria-label="主题模式"]';
+  assert.equal(await clickByText(mePage + ' button', '外观与排盘设置'), true);
+  await waitFor(`document.querySelector('${settingsPicker} [aria-pressed="true"]')?.textContent === '自动'`, '设置未同步自动模式');
+  assert.equal(await clickByText(settingsPicker + ' button', '深色'), true);
+  await waitFor(`${selected} === '深色' && ${scheme} === 'dark'`, '设置修改未同步至个人中心');
+  assert.equal(await noticeColor(), darkNotice, '手动深色未覆盖系统浅色的局部配色');
+  assert.equal(await clickByText(settings + ' nav button', '应用与数据'), true);
+  const settingsText = `document.querySelector('${settings}')?.textContent`;
+  await waitFor(`${settingsText}?.includes('导出备份')`, '应用与数据未加载');
+  assert.equal(await evaluate(`${settingsText}.includes('安装应用')`), false);
+  assert.equal(await clickByText(settings + ' button', '完成'), true);
+  await waitFor(`!document.querySelector('${settings}')`, '设置未关闭');
+  await reloadPage();
+  await waitFor(`${selected} === '深色' && ${scheme} === 'dark'`, '刷新丢失手动深色模式');
+  assert.equal(await clickByText(picker + ' button', '自动'), true);
+  await waitFor(`${scheme} === 'light' && localStorage.getItem('mingyu-theme-mode') === 'auto'`, '自动模式未保存');
+  await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 2, mobile: true });
+  await waitFor(`[...document.querySelectorAll('${picker} button')].filter(button => {
+    const rect = button.getBoundingClientRect();
+    return rect.width > 0 && rect.left >= 0 && rect.right <= window.innerWidth && button.scrollWidth <= button.clientWidth;
+  }).length === 3`, '窄屏主题选项被裁切');
+
+  // 同源的第二个文档触发浏览器原生 storage 事件，覆盖切换与清除两条路径。
+  await evaluate(`(() => {
+    const frame = document.createElement('iframe');
+    frame.id = 'theme-peer';
+    frame.hidden = true;
+    document.body.append(frame);
+    frame.contentWindow.localStorage.setItem('mingyu-theme-mode', 'dark');
+  })()`);
+  await waitFor(`${selected} === '深色' && ${scheme} === 'dark'`, '未同步其他页面的深色偏好');
+  await evaluate(`document.getElementById('theme-peer').contentWindow.localStorage.removeItem('mingyu-theme-mode')`);
+  await waitFor(`${selected} === '自动' && ${scheme} === 'light'`, '其他页面清除偏好后未恢复自动模式');
+  await evaluate("document.getElementById('theme-peer').remove()");
+  // 生产预览用实际安装的 SW 验证缓存，开发服务器不注册离线应用。
+  if (await evaluate(`Boolean(document.querySelector('script[type="module"][src^="/assets/index-"]'))`)) {
+    await waitFor('Boolean(navigator.serviceWorker?.controller)', '没有接管页面的 Service Worker');
+    const ready = await evaluate(`new Promise(resolve => {
+      const { port1, port2 } = new MessageChannel();
+      const timer = setTimeout(() => { port1.close(); resolve(false); }, 5000);
+      port1.onmessage = ({ data }) => {
+        clearTimeout(timer);
+        port1.close();
+        const files = [...document.querySelectorAll('script[type="module"][src^="/assets/index-"], link[rel="stylesheet"][href^="/assets/index-"]')];
+        resolve(data.shell === true && files.length >= 2 &&
+          files.every(file => data.shellAssets.includes(new URL(file.src || file.href).pathname)));
+      };
+      navigator.serviceWorker.controller.postMessage({ type: 'CHECK_OFFLINE_SHELL' }, [port2]);
+    })`);
+    assert.equal(ready, true, '离线壳与当前脚本或样式表不一致');
+    const offline = value => send('Network.emulateNetworkConditions', {
+      offline: value, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+    });
+    await send('Network.enable');
+    await offline(true);
+    try {
+      await reloadPage();
+      await waitFor(`!navigator.onLine && ${selected} === '自动' && ${scheme} === 'light'`, '断网后无法恢复个人中心及主题');
+    } finally {
+      await offline(false);
+    }
+  }
+  await evaluate("window.dispatchEvent(new Event('appinstalled'))");
+  await evaluate(`window.dispatchEvent(Object.assign(new Event('beforeinstallprompt'), {
+    prompt: async () => {}, userChoice: Promise.resolve({ outcome: 'accepted' }),
+  }))`);
+  await waitFor("document.body.textContent.includes('已安装为独立应用')", '未收到安装完成事件');
+  assert.equal(await evaluate(installVisible), false);
 
   assert.deepEqual(runtimeErrors, [], `页面运行产生未捕获异常：${runtimeErrors.join('; ')}`);
   console.log('真实 React 工作台端到端浏览器检查通过。');

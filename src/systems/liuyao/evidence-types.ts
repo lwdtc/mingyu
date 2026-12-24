@@ -1,5 +1,6 @@
-import type { LiuyaoHiddenMoveBasis } from './chart';
-import type { LiuyaoChangeRelation, LiuyaoData, LiuyaoHiddenSpirit, LiuyaoYaoDetail } from './types';
+import type { LiuyaoFullChangeRelation } from './change';
+import type { LiuyaoMonthBreakAssessment, LiuyaoVoidAssessment } from './line-strength';
+import type { LiuyaoData, LiuyaoHiddenMoveBasis, LiuyaoHiddenSpirit, LiuyaoYaoDetail } from './types';
 
 interface EvidenceText<Limitation extends string> {
   promptText: string;
@@ -7,9 +8,24 @@ interface EvidenceText<Limitation extends string> {
   limitation: Limitation;
 }
 
-export type LiuyaoEvidenceTopic = 'general' | 'ganqing' | 'shiye' | 'caifu' | 'guaishen';
+export type LiuyaoEvidenceTopic =
+  | 'general'
+  | 'ganqing'
+  | 'shiye'
+  | 'caifu'
+  | 'guaishen'
+  | 'litigation'
+  | 'academic'
+  | 'house'
+  | 'lost'
+  | 'travel'
+  | 'family'
+  | 'social'
+  | 'decision';
 
 export type LiuyaoGodRole = '用神' | '原神' | '忌神' | '仇神';
+
+export const TABOO_ACTIVE_COUNTER_KEY = 'liuyao:counter:taboo-active';
 
 export type LiuyaoSchoolId = 'huozhulin' | 'bushizhengzong' | 'zengshanbuyi';
 
@@ -25,6 +41,8 @@ export interface LiuyaoEvidenceOptions {
   topic?: LiuyaoEvidenceTopic;
   /** 用户或上层明确指定的用神六亲；优先于主题默认候选。 */
   usefulGodRelative?: string;
+  /** 在主题候选内按实际所问事项或亲属取用。null 表示对象未明，暂停主题默认取用。 */
+  questionFocus?: { relative: string; label: string; reason: string; skipDefaultCandidates?: boolean } | null;
   /** 指定流派以输出对应的底层算法口径差异核验。 */
   schools?: readonly LiuyaoSchoolId[];
 }
@@ -34,8 +52,7 @@ type LiuyaoChangedLine = {
   branch: string;
   wuxing: string;
   isVoid: boolean;
-  relation: LiuyaoYaoDetail['changeRelation'];
-  relations: LiuyaoChangeRelation[];
+  relations: LiuyaoFullChangeRelation[];
   direction: LiuyaoYaoDetail['changeDirection'];
 };
 
@@ -95,6 +112,8 @@ export interface LiuyaoLineFact extends EvidenceText<"逐爻字段是纳甲、�
   status: '已计算';
   position: number;
   rawValue: number;
+  voidAssessment?: LiuyaoVoidAssessment;
+  monthBreakAssessment?: LiuyaoMonthBreakAssessment;
   yaoType: LiuyaoYaoDetail['yaoType'];
   changeType: string;
   sixGod: string;
@@ -120,6 +139,11 @@ export interface LiuyaoLineFact extends EvidenceText<"逐爻字段是纳甲、�
     dayLifeStage?: string;
     movingLifeStages?: LiuyaoYaoDetail['movingLifeStages'];
     changedLifeStage?: string;
+    isRiMu: boolean;
+    dongMuPositions: number[];
+    isHuaMu: boolean;
+    isRiJue: boolean;
+    isHuaJue: boolean;
     sanxingType?: string;
     liuhePartner?: string;
     isLiuhai: boolean;

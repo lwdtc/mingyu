@@ -1,32 +1,151 @@
+import { inputError } from '../../core/domain-error-base';
+import type { IngressLords } from './ingress-lords';
 import chartTables from './chart-tables.json';
-import { julianDayToTimestamp } from '../astronomy/ephemeris';
-import { normalizeLongitude as normalizeDeg, shortestArcDegrees as angularDistanceDeg, zodiacSignIndex as getSignIndex } from '../astronomy/circle-math';
-import { lunarEclipses, solarEclipses, VIMSHOTTARI_ORDER, VIMSHOTTARI_YEARS, YOGINI_LORDS, YOGINIS } from 'caelus';
+import { normalizeDegrees, normalizeLongitude as normalizeDeg, shortestArcDegrees as angularDistanceDeg, signedDegreesDifference } from '../astronomy/circle-math';
+import { monotoneJulianRoot } from '../astronomy/root-finder';
+import { lunarEclipses, solarEclipses, type Zodiac } from 'caelus';
+import { WEEKDAY_PLANET_RULERS } from '../astrology/constants';
 import { embeddedEphemeris } from '../astrology/ephemeris';
+import { localSolarDayNumber, solarDayNightArc } from '../astrology/planetary-hour';
+import type { CivilTimeZoneInput } from '../shared/civil-time';
 import { ASHTAKAVARGA_PLANETS, type AshtakavargaPlanet } from './ashtakavarga';
-import { ASHTOTTARI_ORDER, ASHTOTTARI_YEARS } from './ashtottari';
 import type { evaluateVedicDoshas } from './dosha';
-import { GRAHA_DIGNITY_RULES, GRAHA_NAMES, RASHIS, isMoolatrikona, type GrahaKey } from './constants';
+import { GRAHA_DIGNITY_RULES, GRAHA_NAMES, RASHIS, YOGAKARAKA_BY_LAGNA, isMoolatrikona, type GrahaKey } from './constants';
+import { vargaSignIndex } from './vargas';
+import type { KpPointInfo } from './kp';
 
-export const DAY_PER_DASHA_YEAR = 365.25;
+export {
+  DAY_PER_DASHA_YEAR,
+  SAVANA_DASHA_YEAR_DAYS,
+  TROPICAL_DASHA_YEAR_DAYS,
+  activePeriodIndex,
+  activeSubdivision,
+  computeAuxDashasAtJd,
+  computeVimshottariDrilldown,
+  dashaBoundaryMs,
+  dashaPeriodIso,
+  dashaTime,
+  dashaTimeline,
+  daysPerDashaYear,
+  extendDashaTimeline,
+  formatVimTimeline,
+  formatYoginiTimeline,
+  resolveActiveDashas,
+  yoginiYears,
+  type DashaPeriod,
+  type DashaYearBasis,
+  type VimshottariMahaPeriod,
+} from './dashas';
 
 export function dashamshaSignIndex(longitude: number): number {
-  const lon = normalizeDeg(longitude);
-  const sign = getSignIndex(lon);
-  // 奇数星座从本座起，偶数星座从该座的第九座起。
-  return (sign + (sign % 2) * 8 + Math.floor((lon % 30) / 3)) % 12;
+  return vargaSignIndex(longitude, 10);
 }
 
-export function wholeSignHouse(signIndex: number, lagnaSignIndex: number): number {
-  return ((signIndex - lagnaSignIndex + 12) % 12) + 1;
+const GRAHA_YUDDHA_BODIES = ['mars', 'mercury', 'jupiter', 'venus', 'saturn'] as const;
+
+export interface GrahaYuddhaPair {
+  winner: (typeof GRAHA_YUDDHA_BODIES)[number];
+  loser: (typeof GRAHA_YUDDHA_BODIES)[number];
+  separationDeg: number;
+  winnerLatDeg: number;
+  loserLatDeg: number;
 }
+
+export interface GrahaYuddhaEvent extends GrahaYuddhaPair {
+  winnerZh: string;
+  loserZh: string;
+}
+
+/** 行星战争（Graha Yuddha）：火水木金土五星在黄经 1° 内相战，以黄纬偏北者为胜。 */
+export function detectGrahaYuddha(
+  bodies: Readonly<Record<string, { lon: number; lat?: number } | undefined>>,
+): GrahaYuddhaPair[] {
+  const wars: GrahaYuddhaPair[] = [];
+  for (let i = 0; i < GRAHA_YUDDHA_BODIES.length; i++) {
+    for (let j = i + 1; j < GRAHA_YUDDHA_BODIES.length; j++) {
+      const aKey = GRAHA_YUDDHA_BODIES[i]!;
+      const bKey = GRAHA_YUDDHA_BODIES[j]!;
+      const a = bodies[aKey];
+      const b = bodies[bKey];
+      if (a?.lat === undefined || b?.lat === undefined || !Number.isFinite(a.lat) || !Number.isFinite(b.lat)) continue;
+      const sep = angularDistanceDeg(a.lon, b.lon);
+      // 等纬没有偏北者，不按遍历次序指定胜者或转移力量。
+      if (!(sep <= 1.0) || a.lat === b.lat) continue;
+      const aWins = a.lat > b.lat;
+      const winner = aWins ? aKey : bKey;
+      const loser = aWins ? bKey : aKey;
+      wars.push({
+        winner,
+        loser,
+        separationDeg: sep,
+        winnerLatDeg: aWins ? a.lat : b.lat,
+        loserLatDeg: aWins ? b.lat : a.lat,
+      });
+    }
+  }
+  return wars;
+}
+
+/** 太阳入宫法（Sankranti）：按恒星太阳入当前座及入白羊 0° 的当地日出历日推算月主与年主。 */
+export function solveSankrantiLords(
+  natalJdUt: number,
+  sunSiderealLon: number,
+  zodiac: Zodiac,
+  latitude: number,
+  longitude: number,
+  zone?: CivilTimeZoneInput,
+): IngressLords {
+  const sunAt = (jd: number) => embeddedEphemeris.longitude('sun', jd, { zodiac });
+  const findIngress = (targetLon: number) => {
+    const residual = (jd: number) => signedDegreesDifference(sunAt(jd), targetLon);
+    // 逐段回溯超过一个恒星年。每段太阳黄经顺行不足半周，排除对点的伪变号。
+    let right = natalJdUt, after = signedDegreesDifference(sunSiderealLon, targetLon);
+    for (let i = 0; i < 4; i++) {
+      const left = right - 93, before = residual(left);
+      if (before <= 0 && after >= 0) {
+        const root = monotoneJulianRoot(residual, left, right, before, after);
+        if (root !== null) return root;
+        break;
+      }
+      right = left;
+      after = before;
+    }
+    throw inputError('太阳入座时刻未能求解，无法核实节入月主和年主。', 'birth');
+  };
+  const deg = normalizeDeg(sunSiderealLon);
+  const signStart = Math.floor(deg / 30) * 30;
+  const masaIngressJd = findIngress(signStart);
+  const varshaIngressJd = signStart === 0 ? masaIngressJd : findIngress(0);
+  const fallback: Array<'masa' | 'varsha'> = [];
+  const weekdayLordAt = (jd: number, kind: 'masa' | 'varsha'): AshtakavargaPlanet => {
+    // 高纬夏季日出可早于 03:00。日界依据入宫瞬时之前的实际日出，不按固定钟点跳过求根。
+    const arc = solarDayNightArc(embeddedEphemeris, jd, latitude, longitude);
+    const sunrise = arc?.sunrise ?? (arc?.isDay ? arc.start : undefined);
+    if (sunrise === undefined) fallback.push(kind);
+    const day = localSolarDayNumber(sunrise ?? jd, longitude, zone, sunrise === undefined ? 6 : 0);
+    return WEEKDAY_PLANET_RULERS[normalizeDegrees(day + 1, 7)];
+  };
+  return {
+    masa: weekdayLordAt(masaIngressJd, 'masa'),
+    varsha: weekdayLordAt(varshaIngressJd, 'varsha'),
+    masaIngressJd,
+    varshaIngressJd,
+    ...(fallback.length ? { fallback } : {}),
+  };
+}
+
+export { wholeSignHouse } from '../astronomy/circle-math';
 
 export function normalizeGrahaName(raw: unknown): GrahaKey {
-  const s = String(raw ?? '').toLowerCase().trim();
+  const rawStr = String(raw ?? '').trim();
+  const s = rawStr.toLowerCase();
   if (s === 'true_node' || s === 'mean_node' || s === 'rahu') return 'rahu';
   if (s === 'south_node' || s === 'ketu') return 'ketu';
   if (s in GRAHA_NAMES) return s as GrahaKey;
-  return 'sun';
+  const matched = (Object.keys(GRAHA_NAMES) as GrahaKey[]).find(
+    (k) => GRAHA_NAMES[k].zh === rawStr || GRAHA_NAMES[k].sanskrit.toLowerCase() === s,
+  );
+  return matched ?? 'sun';
 }
 
 export interface VedicPlacement {
@@ -54,12 +173,14 @@ export interface VedicPlacement {
   dignityZh: string;
   isCombust: boolean;
   isVargottama: boolean;
+  isPushkaraNavamsha: boolean;
   d9SignIndex: number;
   d9SignZh: string;
   d9House: number;
   d10SignIndex: number;
   d10SignZh: string;
   d10House: number;
+  kp: KpPointInfo;
 }
 
 export interface GrahaDrishtiEdge {
@@ -70,19 +191,6 @@ export interface GrahaDrishtiEdge {
   aspectOrder: number;
   targetsInHouse: GrahaKey[];
   note: string;
-}
-
-export interface VimshottariMahaPeriod {
-  lord: GrahaKey;
-  lordZh: string;
-  years: number;
-  startJd: number;
-  endJd: number;
-  startIso: string;
-  endIso: string;
-  startYearMonth: string;
-  endYearMonth: string;
-  isActive: boolean;
 }
 
 export function evaluateDignity(
@@ -129,7 +237,8 @@ export function buildGrahaDrishtiNetwork(grahas: Record<GrahaKey, VedicPlacement
     const aspects = [7, ...GRAHA_DIGNITY_RULES[from].specialAspects];
     for (const asp of aspects) {
       const toHouse = ((g.houseD1 + asp - 2) % 12) + 1;
-      const targets = occupants[toHouse].filter((key) => key !== from);
+      const targets = occupants[toHouse].filter((key) =>
+        key !== from && !((from === 'rahu' && key === 'ketu') || (from === 'ketu' && key === 'rahu')));
       edges.push({
         from,
         fromZh: g.zhName,
@@ -137,7 +246,7 @@ export function buildGrahaDrishtiNetwork(grahas: Record<GrahaKey, VedicPlacement
         toHouse,
         aspectOrder: asp,
         targetsInHouse: targets,
-        note: `${g.zhName}(第${g.houseD1}宫)以第${asp}宫相位照第${toHouse}宫${
+        note: `${g.zhName}(第${g.houseD1}宫)以${asp}位眼照第${toHouse}宫${
           targets.length > 0 ? `（宫内星：${targets.map((t) => GRAHA_NAMES[t].zh).join('、')}）` : ''
         }`,
       });
@@ -145,85 +254,6 @@ export function buildGrahaDrishtiNetwork(grahas: Record<GrahaKey, VedicPlacement
   }
   return edges;
 }
-
-export type DashaPeriod<Lord extends string> = { lord: Lord; start: number; end: number };
-
-export const dashaBoundaryMs = (jd: number) => Math.round(julianDayToTimestamp(jd));
-
-export function dashaTime(jd: number, targetMs: number | undefined) {
-  return targetMs === undefined ? jd : dashaBoundaryMs(jd);
-}
-
-export function activePeriodIndex<Lord extends string>(periods: readonly DashaPeriod<Lord>[], jd: number, targetMs?: number) {
-  const target = targetMs ?? jd;
-  let low = 0;
-  let high = periods.length;
-  while (low < high) {
-    const mid = Math.floor((low + high) / 2);
-    if (dashaTime(periods[mid].end, targetMs) <= target) low = mid + 1;
-    else high = mid;
-  }
-  return low < periods.length && dashaTime(periods[low].start, targetMs) <= target ? low : -1;
-}
-
-export function dashaPeriodIso(period: DashaPeriod<string>) {
-  return { startIso: new Date(dashaBoundaryMs(period.start)).toISOString(), endIso: new Date(dashaBoundaryMs(period.end)).toISOString() };
-}
-
-export function dashaTimeline<Lord extends string>(
-  order: readonly Lord[], years: Record<Lord, number>, first: Lord,
-  natalJd: number, balanceYears: number,
-) {
-  const firstIndex = order.indexOf(first);
-  const periods: DashaPeriod<Lord>[] = [];
-  let start = natalJd - (years[first] - balanceYears) * DAY_PER_DASHA_YEAR;
-  for (let i = 0; i < order.length; i++) {
-    const lord = order[(firstIndex + i) % order.length];
-    const end = start + years[lord] * DAY_PER_DASHA_YEAR;
-    periods.push({ lord, start, end });
-    start = end;
-  }
-  return periods;
-}
-
-export function activeSubdivision<Lord extends string>(
-  parent: DashaPeriod<Lord>, order: readonly Lord[], years: Record<Lord, number>, targetJd: number, targetMs?: number,
-) {
-  const first = order.indexOf(parent.lord);
-  const total = order.reduce((sum, lord) => sum + years[lord], 0);
-  const target = targetMs ?? targetJd;
-  let start = parent.start;
-  let weight = 0;
-  for (let i = 0; i < order.length; i++) {
-    const lord = order[(first + i) % order.length];
-    weight += years[lord];
-    const end = i === order.length - 1 ? parent.end : parent.start + (parent.end - parent.start) * weight / total;
-    if (dashaTime(start, targetMs) <= target && target < dashaTime(end, targetMs)) return { lord, start, end };
-    start = end;
-  }
-  return undefined;
-}
-
-export function extendDashaTimeline<Lord extends string>(
-  periods: DashaPeriod<Lord>[], order: readonly Lord[], years: Record<Lord, number>,
-  targetJd: number, targetMs?: number,
-) {
-  const last = periods.at(-1)!;
-  const startsByTarget = (start: number) => targetMs === undefined ? start <= targetJd : dashaBoundaryMs(start) <= targetMs;
-  if (!startsByTarget(last.end)) return periods;
-
-  const extended = periods.slice();
-  let index = order.indexOf(last.lord) + 1;
-  for (let start = last.end; startsByTarget(start); index++) {
-    const lord = order[index % order.length];
-    const end = start + years[lord] * DAY_PER_DASHA_YEAR;
-    extended.push({ lord, start, end });
-    start = end;
-  }
-  return extended;
-}
-
-export const yoginiYears = Object.fromEntries(YOGINIS.map((lord, i) => [lord, i + 1])) as Record<(typeof YOGINIS)[number], number>;
 
 export function toAshtakootaPerson(
   moon: VedicPlacement,
@@ -238,31 +268,6 @@ export function toAshtakootaPerson(
     d9RashiIndex: moon.d9SignIndex,
     manglik,
   };
-}
-
-export function formatVimTimeline(periods: DashaPeriod<GrahaKey>[], natalJdUt: number): VimshottariMahaPeriod[] {
-  return periods.map(({ lord, start, end }, idx) => {
-    const startJd = idx === 0 ? natalJdUt : start;
-    const { startIso, endIso } = dashaPeriodIso({ lord, start: startJd, end });
-    return {
-      lord,
-      lordZh: GRAHA_NAMES[lord].zh,
-      years: Number(((end - startJd) / DAY_PER_DASHA_YEAR).toFixed(2)),
-      startJd,
-      endJd: end,
-      startIso, endIso,
-      startYearMonth: startIso.slice(0, 7),
-      endYearMonth: endIso.slice(0, 7),
-      isActive: false,
-    };
-  });
-}
-
-export function formatYoginiTimeline(periods: DashaPeriod<(typeof YOGINIS)[number]>[], natalJdUt: number) {
-  return periods.map(({ lord, start, end }, idx) => ({
-    yogini: lord, lord: YOGINI_LORDS[lord], startJd: idx === 0 ? natalJdUt : start, endJd: end,
-    isActive: false,
-  }));
 }
 
 export function detectBirthEclipse(natalJdUt: number, moonLon: number, sunLon: number): 'solar' | 'lunar' | null {
@@ -298,75 +303,61 @@ export function buildVedicHouses(lagnaSignIndex: number, grahas: Record<GrahaKey
   });
 }
 
-export function buildCharakarakas(
-  grahas: Record<GrahaKey, VedicPlacement>,
-  rawGrahas: Record<GrahaKey, { lon: number }>,
-) {
-  const karakaRoles = ['AK', 'AmK', 'BK', 'MK', 'PK', 'GK', 'DK'] as const;
-  const karakaDegree = (key: AshtakavargaPlanet) => rawGrahas[key].lon % 30;
-  const rankedKarakas = [...ASHTAKAVARGA_PLANETS].sort((a, b) => karakaDegree(b) - karakaDegree(a))
-    .map((key) => grahas[key]);
-  const atmakaraka = rankedKarakas[0];
-  const charakarakas = rankedKarakas.map(({ key, zhName, signDeg, signIndex, d9SignIndex }, index) =>
-    ({ role: karakaRoles[index], key, zhName, signDeg, signIndex, d9SignIndex }));
-  const karakamshaLagna = { signIndex: atmakaraka.d9SignIndex, signZh: atmakaraka.d9SignZh };
-  return { atmakaraka, charakarakas, karakamshaLagna };
+export interface LagnaFunctionalRoles {
+  lagnaSignIndex: number;
+  lagnaSignZh: string;
+  lagnaLord: AshtakavargaPlanet;
+  trineLords: AshtakavargaPlanet[];
+  kendraLords: AshtakavargaPlanet[];
+  dusthanaLords: AshtakavargaPlanet[];
+  marakaLords: AshtakavargaPlanet[];
+  yogakarakas: AshtakavargaPlanet[];
+  badhakaHouse: 7 | 9 | 11;
+  badhakaLord: AshtakavargaPlanet;
+  kendradhipatiLords: AshtakavargaPlanet[];
+  functionalBenefics: AshtakavargaPlanet[];
+  functionalMalefics: AshtakavargaPlanet[];
 }
 
-export function resolveActiveDashas(input: {
-  natalJdUt: number;
-  targetMs: number;
-  targetJdUt: number;
-  afterBirth: boolean;
-  firstYogini: (typeof YOGINIS)[number];
-  vimPeriods: DashaPeriod<GrahaKey>[];
-  yoginiPeriods: DashaPeriod<(typeof YOGINIS)[number]>[];
-  ashtPeriods: DashaPeriod<(typeof ASHTOTTARI_ORDER)[number]>[];
-  ashtApplicable: boolean;
-  ashtMansion: { lord: (typeof ASHTOTTARI_ORDER)[number]; name: string };
-  ashtBirth: { balanceYears: number } | null;
-  vimshottariTimeline: VimshottariMahaPeriod[];
-  yoginiTimeline: ReturnType<typeof formatYoginiTimeline>;
-}) {
-  const { natalJdUt, targetMs, targetJdUt, afterBirth, firstYogini, ashtApplicable, ashtMansion, ashtBirth } = input;
-  const vimPeriods = extendDashaTimeline(input.vimPeriods, VIMSHOTTARI_ORDER, VIMSHOTTARI_YEARS, targetJdUt, targetMs);
-  const yoginiPeriods = extendDashaTimeline(input.yoginiPeriods, YOGINIS, yoginiYears, targetJdUt);
-  const ashtPeriods = ashtBirth
-    ? extendDashaTimeline(input.ashtPeriods, ASHTOTTARI_ORDER, ASHTOTTARI_YEARS, targetJdUt) : input.ashtPeriods;
-  const vimIndex = afterBirth ? activePeriodIndex(vimPeriods, targetJdUt, targetMs) : -1;
-  const yoginiIndex = afterBirth ? activePeriodIndex(yoginiPeriods, targetJdUt) : -1;
-  const vimMaha = vimIndex >= 0 ? vimPeriods[vimIndex] : undefined;
-  const yoginiMaha = yoginiIndex >= 0 ? yoginiPeriods[yoginiIndex] : undefined;
-  const ashtMaha = afterBirth ? ashtPeriods[activePeriodIndex(ashtPeriods, targetJdUt)] : undefined;
-  const vimAntar = vimMaha && activeSubdivision(vimMaha, VIMSHOTTARI_ORDER, VIMSHOTTARI_YEARS, targetJdUt, targetMs);
-  const vimPratyantar = vimAntar && activeSubdivision(vimAntar, VIMSHOTTARI_ORDER, VIMSHOTTARI_YEARS, targetJdUt, targetMs);
-  const yoginiAntar = yoginiMaha && activeSubdivision(yoginiMaha, YOGINIS, yoginiYears, targetJdUt);
-  const ashtAntar = ashtMaha && activeSubdivision(ashtMaha, ASHTOTTARI_ORDER, ASHTOTTARI_YEARS, targetJdUt);
-  const activeSnapshot = vimMaha && vimAntar ? {
-    targetUtcDateTime: new Date(targetMs).toISOString(),
-    targetJdUt,
-    vimshottari: {
-      maha: GRAHA_NAMES[vimMaha.lord].zh, mahaKey: vimMaha.lord,
-      antar: GRAHA_NAMES[vimAntar.lord].zh, antarKey: vimAntar.lord,
-      pratyantar: vimPratyantar ? GRAHA_NAMES[vimPratyantar.lord].zh : '未知', pratyantarKey: vimPratyantar?.lord ?? null,
-      mahaPeriod: dashaPeriodIso({ ...vimMaha, start: Math.max(vimMaha.start, natalJdUt) }),
-      antarPeriod: dashaPeriodIso({ ...vimAntar, start: Math.max(vimAntar.start, natalJdUt) }),
-      pratyantarPeriod: vimPratyantar ? dashaPeriodIso({ ...vimPratyantar, start: Math.max(vimPratyantar.start, natalJdUt) }) : null,
-    },
-    yogini: { startYogini: firstYogini, maha: yoginiMaha?.lord ?? null, antar: yoginiAntar?.lord ?? null },
-    ashtottari: {
-      applicable: ashtApplicable, startLord: ashtMansion.lord, birthMansion: ashtMansion.name,
-      balanceYears: ashtBirth?.balanceYears ?? null,
-      maha: ashtMaha ? GRAHA_NAMES[ashtMaha.lord].zh : null,
-      antar: ashtAntar ? GRAHA_NAMES[ashtAntar.lord].zh : null,
-    },
-  } : null;
-
-  const vimTimeline = vimPeriods === input.vimPeriods
-    ? input.vimshottariTimeline.map((period) => ({ ...period })) : formatVimTimeline(vimPeriods, natalJdUt);
-  const yogini = yoginiPeriods === input.yoginiPeriods
-    ? input.yoginiTimeline.map((period) => ({ ...period })) : formatYoginiTimeline(yoginiPeriods, natalJdUt);
-  if (vimIndex >= 0) vimTimeline[vimIndex].isActive = true;
-  if (yoginiIndex >= 0) yogini[yoginiIndex].isActive = true;
-  return { activeSnapshot, vimTimeline, yogini };
+/** 按 BPHS 十二上升宫位主星推算三方吉主、四正、凶宫、死穴（Maraka）、障碍主（Badhakesh）与全吉主星（Yogakaraka）。 */
+export function evaluateLagnaFunctionalRoles(lagnaSignIndex: number): LagnaFunctionalRoles {
+  const asc = normalizeDegrees(lagnaSignIndex, 12);
+  const houseLord = (house: number): AshtakavargaPlanet => RASHIS[(asc + house - 1) % 12]!.lord;
+  const uniqueLords = (houses: readonly number[]) => [...new Set(houses.map(houseLord))];
+  const trineLords = uniqueLords([1, 5, 9]);
+  const kendraLords = uniqueLords([1, 4, 7, 10]);
+  const dusthanaLords = uniqueLords([6, 8, 12]);
+  const marakaLords = uniqueLords([2, 7]);
+  const yogakarakas = [...(YOGAKARAKA_BY_LAGNA[asc] ?? [])] as AshtakavargaPlanet[];
+  const badhakaHouse: 7 | 9 | 11 = asc % 3 === 0 ? 11 : asc % 3 === 1 ? 9 : 7;
+  const badhakaLord = houseLord(badhakaHouse);
+  const ruledByPlanet = (planet: AshtakavargaPlanet) =>
+    Array.from({ length: 12 }, (_, idx) => idx + 1).filter((house) => houseLord(house) === planet);
+  const kendradhipatiLords = (['jupiter', 'venus', 'mercury'] as const).filter((planet) => {
+    const ruled = ruledByPlanet(planet);
+    const pureKendras = ruled.filter((house) => house === 4 || house === 7 || house === 10);
+    return pureKendras.length >= 2 && !trineLords.includes(planet);
+  });
+  const functionalMalefics = ASHTAKAVARGA_PLANETS.filter((planet) => {
+    if (trineLords.includes(planet)) return false;
+    const ruled = ruledByPlanet(planet);
+    const rulesMaleficHouse = ruled.some((house) => house === 3 || house === 6 || house === 8 || house === 11 || house === 12);
+    const doubleMaraka = ruled.includes(2) && ruled.includes(7);
+    return rulesMaleficHouse || doubleMaraka;
+  });
+  return {
+    lagnaSignIndex: asc,
+    lagnaSignZh: RASHIS[asc]!.zhCN,
+    lagnaLord: houseLord(1),
+    trineLords,
+    kendraLords,
+    dusthanaLords,
+    marakaLords,
+    yogakarakas,
+    badhakaHouse,
+    badhakaLord,
+    kendradhipatiLords,
+    functionalBenefics: trineLords,
+    functionalMalefics,
+  };
 }

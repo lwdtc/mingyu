@@ -112,7 +112,7 @@ function getSolarDayNineStarAnchors(solarDay: SolarDay) {
   const anchorFor = (termYear: number, index: number) => {
     // Keep the almanac's tabulated day, including anchors outside SolarDay's
     // 1–9999 label range. Its Julian day and sixty-day cycle are continuous.
-    const termJd = getSolarTerm(termYear, index).getCursoryJulianDay() + JulianDay.J2000;
+    const termJd = getSolarTerm(termYear, index).getJulianDay().getDay();
     const day = Math.floor(termJd + 0.5);
     return day + stepsCloseToJiazi(getJulianDaySixtyCycleIndex(termJd));
   };
@@ -130,15 +130,19 @@ function activeNineStarAnchor(julianDayNumber: number, anchors: ReturnType<typeo
 
 /** 值日九星是否处于阳遁顺行期。 */
 export function isSolarDayNineStarYangDun(solarDay: SolarDay): boolean {
-  return activeNineStarAnchor(Math.floor(solarDay.getJulianDay().getDay() + 0.5), getSolarDayNineStarAnchors(solarDay)).yang;
+  return solarDayNineStarPosition(solarDay).yang;
 }
 
 /** 冬至最近甲子起一白顺数，夏至最近甲子起九紫逆数。 */
-export function getSolarDayNineStar(solarDay: SolarDay, anchors = getSolarDayNineStarAnchors(solarDay)) {
+export function solarDayNineStarPosition(solarDay: SolarDay, anchors = getSolarDayNineStarAnchors(solarDay)) {
   const julianDayNumber = Math.floor(solarDay.getJulianDay().getDay() + 0.5);
   const { day, yang } = activeNineStarAnchor(julianDayNumber, anchors);
   const elapsed = julianDayNumber - day;
-  return getNineStarByIndex(yang ? elapsed : 8 - elapsed);
+  return { yang, index: mod(yang ? elapsed : 8 - elapsed, 9) };
+}
+
+export function getSolarDayNineStar(solarDay: SolarDay, anchors = getSolarDayNineStarAnchors(solarDay)) {
+  return getNineStarByIndex(solarDayNineStarPosition(solarDay, anchors).index);
 }
 
 export function createSolarDayNineStarReader() {

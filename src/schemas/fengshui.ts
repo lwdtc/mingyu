@@ -1,10 +1,8 @@
+import { classicsPromptFields } from './shared';
 import { z } from 'zod';
-import {
-  baziBirth, civilClock, civilDate, houseSchema, ianaZone, integer, requiredQuestionBase, uniqueArray, uniqueSchools,
-  utcOffset,
-} from './shared';
+import { baziBirth, civilClock, civilDate, houseSchema, ianaZone, integer, mingGuaYearBoundary, requiredQuestionBase, uniqueArray, uniqueSchools, utcOffset, } from './shared';
 
-const degreeMeasurement = <T extends [string, ...string[]]>(readingValues: T) => z.object({
+const degreeMeasurement = <const T extends [string, ...string[]]>(readingValues: T) => z.object({
   kind: z.literal('degree'),
   reading: z.enum(readingValues),
   degree: z.number().min(0).max(360),
@@ -29,7 +27,7 @@ export const almanacInput = z.object({
     dates: uniqueArray(z.array(z.iso.date()).min(1).max(180), '日期不得重复').optional().describe('仅将选定日期写入提示词；分页时必须属于当前页，不改变计算结果。'),
     detailMode: z.enum(['compact', 'full']).optional().describe('compact 汇总各时辰初筛，full 展开全部依据；默认超过 7 天使用 compact。'),
     schools: uniqueSchools(['xiejibianfang', 'tongshu']).optional(),
-    includeClassics: z.boolean().optional(),
+    ...classicsPromptFields('almanac'),
   }).strict().optional(),
 }).strict().refine((input) => input.topic === 'custom' ? input.customKeyword !== undefined : input.customKeyword === undefined, '仅自定义事项需要且允许提供 customKeyword').describe('黄历择日：综合宜忌、神煞、建除黄黑道、时段偏好、参与人关系及优选/次选/慎用分级；可按 page 分页，依据 nextOffset 获取全部日期。');
 
@@ -37,7 +35,9 @@ export const bazhaiInput = z.object({
   ...requiredQuestionBase,
   person: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('gua'), mingGua: z.enum(['坎', '艮', '震', '巽', '离', '坤', '兑', '乾']) }).strict(),
-    z.object({ kind: z.literal('birth'), year: integer(1900, 2100), gender: z.enum(['male', 'female']), month: integer(1, 12).optional(), day: integer(1, 31).optional(),
+    z.object({ kind: z.literal('birth'),
+      yearBoundary: mingGuaYearBoundary,
+      year: integer(1900, 2100), gender: z.enum(['male', 'female']), month: integer(1, 12).optional(), day: integer(1, 31).optional(),
       clock: z.union([
         z.object({ ...civilClock }).strict(),
         z.object({ kind: z.literal('shichen'), index: integer(0, 12) }).strict(),
@@ -48,7 +48,7 @@ export const bazhaiInput = z.object({
   house: houseSchema.optional(),
   prompt: z.object({
     schools: uniqueSchools(['bazhaimingjing', 'yangzhaisanyao']).optional(),
-    includeClassics: z.boolean().optional(),
+    ...classicsPromptFields('bazhai'),
   }).strict().optional(),
 }).strict().describe('八宅预览：命卦、大游年、坐山和测量误差候选；不包含玄空与形峦。');
 
@@ -67,12 +67,17 @@ export const xuankongInput = z.object({
     z.object({
       kind: z.literal('date'),
       ...civilDate(2100),
-      hour: integer(0, 23).optional().describe('可选流时小时（0-23）；提供时同步排出流时紫白飞星。'),
-    }).strict(),
+      hour: integer(0, 23).optional().describe('北京时间。提供时排流时紫白，分秒省略按零；未给时以正午定年月，不排流时。'),
+      minute: integer(0, 59).optional(),
+      second: integer(0, 59).optional(),
+    }).strict()
+      .refine(v => v.minute === undefined || v.hour !== undefined, { message: '流时给出分时须提供小时。', path: ['hour'] })
+      .refine(v => v.second === undefined || v.minute !== undefined, { message: '流时给出秒时须提供分钟。', path: ['minute'] })
+      .meta({ dependentRequired: { minute: ['hour'], second: ['minute'] } }),
   ]).optional(),
   prompt: z.object({
     schools: uniqueSchools(['shenshi', 'wuchang']).optional(),
-    includeClassics: z.boolean().optional(),
+    ...classicsPromptFields('xuankong'),
   }).strict().optional(),
 }).strict().describe('玄空飞星预览：下卦或已核定兼向替卦，支持坐向候选和流年流月；不含形峦或完整住宅合参。');
 
@@ -87,7 +92,7 @@ export const residentialInput = z.object({
   confirmJianXiang: xuankongInput.shape.confirmJianXiang, flow: xuankongInput.shape.flow,
   prompt: z.object({
     schools: uniqueSchools(['bazhaimingjing', 'shenshi', 'hecan']).optional(),
-    includeClassics: z.boolean().optional(),
+    ...classicsPromptFields('residential'),
   }).strict().optional(),
 }).strict().refine((value) => value.person !== undefined || value.orientation !== undefined, '须提供居住人资料或住宅坐向。')
   .describe('住宅风水预览：组合八宅与玄空，建造年未知时不排玄空；不计算综合吉凶总分。');

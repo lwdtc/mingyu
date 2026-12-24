@@ -1,4 +1,4 @@
-import { asRecord } from '../../../lib/record-coerce';
+import { resolveCalculationRequest } from '../../../web/workspace/calculation-request';
 import { methodLabels, type Method } from '../../../method-meta';
 import {
   resolveInitialPromptTier,
@@ -9,9 +9,9 @@ import {
 import { isBuiltinWebAiActive } from '../../../web/web-ai';
 import { loadGlobalRules } from '../../../web/web-settings';
 import { getSynastryRelationshipOption, type SynastryRelationship } from '../../../systems/focus-presets';
+import { parseDivinationAppendix, querentConflict } from '../../../web/workspace/querent-background';
 import { parseQuestionContext } from '../../../systems/question-context';
 import type { FortuneTimingMode } from '../../../router-model/fortune-scope';
-import { ALL_DEFAULT_DIVINATION_QUESTIONS } from '../divination/divination-catalog';
 import type { CompatibilityChartTabId, SyncYearsPreset } from '../../../web/workspace/chart-payloads';
 import type { HistoryResultSnapshot } from '../../../web/workspace/divination-codec';
 import { readSavedCompatSystems, type CompatComputedEntry } from '../../../web/workspace/multi-compat';
@@ -21,22 +21,13 @@ import {
 } from '../../../web/workspace/multi-hecan-meta';
 import { ResultCache } from '../../../web/workspace/result-cache';
 import { DEFAULT_SUPPLEMENTARY_VALUES, formatSupplementaryAppendix, type SupplementaryInfoValues } from '../../../web/workspace/supplementary-info';
+import { createDefaultResultAdvancedOptions, type ResultAdvancedOptions } from './result-advanced-options';
 
 import type { ResultFollowUp, ResultPageContext, ResultPublicationContext, ResultViewState } from './result-contract';
 export * from './result-contract';
 export { hydrateResultState, restoreHecanSnapshot } from './restore-result-state';
 
 export { supportsClassicalReferences, supportsUiClassicsTier, type PromptDensityTier };
-
-export const NO_RESULT_QUESTION = '未指定具体问题';
-
-export const DEFAULT_RESULT_QUESTIONS = new Set([
-  NO_RESULT_QUESTION,
-  '请综合解析当前盘面重点与应对建议。',
-  '请解析当前时刻的即时盘象与重点提示。',
-  '请分析这组号码的八星磁场分布与数理吉凶。',
-  ...ALL_DEFAULT_DIVINATION_QUESTIONS,
-]);
 
 export type ResultFallbackQuestion = (method: Method, isPersonalHecanMode: (method: Method) => boolean, isCompatOverviewMode: () => boolean) => string;
 
@@ -45,7 +36,9 @@ interface ResultStateData {
   includeClassics: boolean;
   promptDensityTier: PromptDensityTier;
   promptOptionsVersion: number;
+  schoolOverride?: import('../../../prompt/schools').SchoolSelections;
   selectedTimingMode: FortuneTimingMode;
+  selectedOutputLanguage: string;
   latestRawPromptText: string;
   latestFollowUps: ResultFollowUp[];
   compatRelationship: SynastryRelationship;
@@ -63,9 +56,11 @@ interface ResultStateData {
   compatSystemCache: ResultCache<CompatComputedEntry>;
   resultCache: ResultCache<{ payload: Record<string, unknown>; result: NonNullable<ResultPageContext["initialResult"]>; }>;
   referenceTime: string;
+  defaultReferenceTime: string;
   selectedFlowYear: number | null;
   selectedSyncYearsPreset: SyncYearsPreset;
   flowCurrentYear: number;
+  advancedOptions: ResultAdvancedOptions;
   supplementary: SupplementaryInfoValues;
 }
 
@@ -86,6 +81,7 @@ export function createResultState(getFallback: ResultFallbackQuestion = getFallb
     promptDensityTier: resolveInitialPromptTier(promptRules, true, isBuiltinWebAiActive()),
     promptOptionsVersion: 0,
     selectedTimingMode: promptRules.timingMode,
+    selectedOutputLanguage: promptRules.outputLanguage,
     latestRawPromptText: '',
     latestFollowUps: [],
     compatRelationship: 'general',
@@ -106,9 +102,11 @@ export function createResultState(getFallback: ResultFallbackQuestion = getFallb
       result: NonNullable<ResultPageContext['initialResult']>;
     }>(),
     referenceTime: '',
+    defaultReferenceTime: '',
     selectedFlowYear: null,
     selectedSyncYearsPreset: 'none',
     flowCurrentYear: new Date().getFullYear(),
+    advancedOptions: createDefaultResultAdvancedOptions(),
     supplementary: { ...DEFAULT_SUPPLEMENTARY_VALUES },
   };
 
@@ -125,6 +123,9 @@ export function createResultState(getFallback: ResultFallbackQuestion = getFallb
       flowYear: state.selectedFlowYear,
       syncYearsPreset: state.selectedSyncYearsPreset,
       referenceTime: state.referenceTime,
+      timingMode: state.selectedTimingMode,
+      promptDensityTier: state.promptDensityTier,
+      outputLanguage: state.selectedOutputLanguage,
       ...(state.currentCtx.mode === 'compatibility' ? {
         relationship: state.compatRelationship,
         selectedCompatSystems: state.selectedCompatSystems,
@@ -136,12 +137,14 @@ export function createResultState(getFallback: ResultFallbackQuestion = getFallb
     method: Method,
     payload: Record<string, unknown>,
   ): Record<string, unknown> {
-    if (!supportsClassicalReferences(method)) return payload;
-    return { ...payload, prompt: { ...asRecord(payload.prompt), includeClassics: state.includeClassics } };
+    return resolveCalculationRequest(method, payload, {
+      includeClassics: state.includeClassics, outputLanguage: state.selectedOutputLanguage,
+    });
   }
   const stripAppendixFromQuestion = (raw: string) => parseQuestionContext(raw).cleanQuestion;
 
   function hydrateSupplementaryFromQuestion(raw: string): Partial<SupplementaryInfoValues> {
+    if (state.currentCtx?.mode === 'divination') return parseDivinationAppendix(raw);
     const { gender, birthYear, subjectRole, lifeStageContext, timeHorizon } = parseQuestionContext(raw);
     const roles = ['自己', '伴侣对象', '家人长辈', '子女晚辈', '职场合作方'];
     const horizons = ['近期几天', '一三个月', '半年一年', '长期走向'];
@@ -163,8 +166,16 @@ export function createResultState(getFallback: ResultFallbackQuestion = getFallb
     );
     const label = state.currentCtx?.mode === 'compatibility'
       ? getSynastryRelationshipOption(state.compatRelationship).tagLabel : undefined;
-    const suppAppendix = formatSupplementaryAppendix(label === undefined
-      ? state.supplementary : { ...state.supplementary, compatRelationshipLabel: label });
+    const values = label === undefined ? state.supplementary : { ...state.supplementary, compatRelationshipLabel: label };
+    const blocked = state.currentCtx?.mode === 'divination' && querentConflict(base, values);
+    const suppAppendix = formatSupplementaryAppendix(blocked ? { ...values, pendingBackground: true } : values);
+    if (!blocked && state.currentCtx?.mode === 'divination') {
+      // 同题换派保留原题附言与非枚举对象，换题、撤销或重填资料后不复用。
+      const raw = state.currentCtx.question?.trim() || String(state.currentCtx.initialPayload?.question ?? '').trim();
+      if (raw && base === stripAppendixFromQuestion(raw) && suppAppendix === formatSupplementaryAppendix(parseDivinationAppendix(raw))) {
+        return raw;
+      }
+    }
     return suppAppendix ? `${base}\n\n${suppAppendix}` : base;
   }
 

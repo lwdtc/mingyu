@@ -1,12 +1,33 @@
 import { inputError } from '../core/domain-error-base';
-import { SolarTerm } from 'tyme4ts';
-import { createTimezoneOffsetReader } from './shared/civil-time';
-import { getUtcSolarTermTimestamp, historicalBeijingLabelToUtcTimestamp, utcTimestampToHistoricalBeijingLabel } from './calendar';
-import { scanDiscreteTimeSegments } from './shared/time-segments';
+import { civilOffsetSegments, createTimezoneOffsetReader } from './shared/civil-time';
+import { getSolarTerm, getUtcSolarTermTimestamp, historicalBeijingLabelToUtcTimestamp, utcTimestampToHistoricalBeijingLabel } from './calendar';
+import { normalizeFixedOffsetHours, normalizeFixedOffsetMinutes } from './shared/resolved-instant';
 import { trueSolarClockTimestamp } from './shared/divination-clock';
 
 const HOUR = 3_600_000, DAY = 24 * HOUR, OFFSET = 8 * HOUR;
 export type TrueSolarClockBasis = 'utc' | 'historical-beijing-label' | 'local-apparent';
+
+/** 1900 年后共用民用时区跃变求界。更早的记录不套用跃变间距前提，逐一核对整秒。 */
+function* clockSegments(start: number, end: number, readOffset: (timestamp: number) => number, fixed: boolean) {
+  let from = start, offset = readOffset(start);
+  if (!fixed && start < Date.UTC(1900, 0, 1)) {
+    for (let stamp = start + 1000; stamp < end; stamp += 1000) {
+      const next = readOffset(stamp);
+      if (next === offset) continue;
+      yield { from, to: stamp, offset };
+      from = stamp;
+      offset = next;
+    }
+  } else if (!fixed) {
+    for (const part of civilOffsetSegments(start, end, readOffset)) {
+      if (part.offset === offset) continue;
+      yield { from, to: part.start, offset };
+      from = part.start;
+      offset = part.offset;
+    }
+  }
+  yield { from, to: end, offset };
+}
 
 export async function divinationBoundaries(
   start: number,
@@ -27,13 +48,15 @@ export async function divinationBoundaries(
     const read = settings.timeZoneId ? createTimezoneOffsetReader(settings.timeZoneId) : () => settings.timezone!;
     const offsetAt = (timestamp: number) => {
       const offset = read(timestamp);
-      if (allowIanaOffsetSeconds && settings.timeZoneId && Number.isFinite(offset) && offset >= -12 && offset <= 14) {
+      if (allowIanaOffsetSeconds && settings.timeZoneId && Number.isFinite(offset)) {
         return Math.round(offset * 3600) * 1000;
       }
-      if (!Number.isFinite(offset) || offset < -12 || offset > 14 || Math.abs(offset * 60 - Math.round(offset * 60)) >= 1e-8) throw inputError('地方时区须为 UTC-12 至 UTC+14 的整分钟偏移。', 'timezone');
-      return Math.round(offset * 60) * 60_000;
+      if (settings.timeZoneId && Number.isFinite(offset)) {
+        return normalizeFixedOffsetMinutes(offset) * 60_000;
+      }
+      return normalizeFixedOffsetHours(offset) * 3_600_000;
     };
-    for (const { startTimestamp: from, endTimestamp: to, state: { key: offset } } of scanDiscreteTimeSegments(start, end, (timestamp) => ({ key: offsetAt(timestamp) }))) {
+    for (const { from, to, offset } of clockSegments(start, end, offsetAt, !settings.timeZoneId)) {
       add(from);
       const first = Math.floor((from + offset) / DAY) * DAY - offset, last = Math.floor((to - 1000 + offset) / DAY) * DAY - offset;
       for (let day = first; day <= last; day += DAY) for (const hour of clockHours) {
@@ -50,9 +73,7 @@ export async function divinationBoundaries(
     const effective = (seconds: number) => {
       const raw = seconds * 1000;
       if (trueSolarClockBasis === 'historical-beijing-label') {
-        return utcTimestampToHistoricalBeijingLabel(
-          trueSolarTime(new Date(historicalBeijingLabelToUtcTimestamp(raw)), longitude).effectiveTimestamp,
-        );
+        return trueSolarTime(new Date(historicalBeijingLabelToUtcTimestamp(raw)), longitude).effectiveTimestamp;
       }
       const solar = trueSolarTime(new Date(raw), longitude);
       // 六爻的日时柱与历法背景使用同一当地整秒钟表。
@@ -60,28 +81,32 @@ export async function divinationBoundaries(
         ? trueSolarClockTimestamp(raw, longitude, solar.equationOfTimeMinutes)
         : solar.effectiveTimestamp;
     };
-    const firstSecond = start / 1000, lastSecond = end / 1000 - 1;
-    const firstSolar = effective(firstSecond), lastSolar = effective(lastSecond);
-    const firstSolarDay = Math.floor((firstSolar + clockOffset) / DAY) * DAY - clockOffset;
-    const lastSolarDay = Math.floor((lastSolar + clockOffset) / DAY) * DAY - clockOffset;
-    for (let day = firstSolarDay; day <= lastSolarDay; day += DAY) for (const hour of clockHours) {
-      const threshold = day + hour * HOUR;
-      if (threshold <= firstSolar || threshold > lastSolar) continue;
-      // Find the first actual second whose corrected clock reaches the boundary.
-      let low = firstSecond, high = lastSecond;
-      while (high - low > 1) {
-        const mid = Math.floor((low + high) / 2);
-        if (effective(mid) >= threshold) high = mid; else low = mid;
+    const firstSecond = Math.ceil(start / 1000), lastSecond = Math.floor((end - 1) / 1000);
+    if (firstSecond <= lastSecond) {
+      const firstSolar = effective(firstSecond), lastSolar = effective(lastSecond);
+      const firstSolarDay = Math.floor((firstSolar + clockOffset) / DAY) * DAY - clockOffset;
+      const lastSolarDay = Math.floor((lastSolar + clockOffset) / DAY) * DAY - clockOffset;
+      for (let day = firstSolarDay; day <= lastSolarDay; day += DAY) for (const hour of clockHours) {
+        const threshold = day + hour * HOUR;
+        if (threshold <= firstSolar || threshold > lastSolar) continue;
+        // Find the first actual second whose corrected clock reaches the boundary.
+        let low = firstSecond, high = lastSecond;
+        while (high - low > 1) {
+          const mid = Math.floor((low + high) / 2);
+          if (effective(mid) >= threshold) high = mid; else low = mid;
+        }
+        add(high * 1000);
       }
-      add(high * 1000);
     }
   }
-  const year = new Date(start + OFFSET).getUTCFullYear();
-  const termYears = termTimestampBasis === 'historical-beijing-label'
-    ? [year - 1, year, year + 1].filter((termYear) => termYear >= 1 && termYear <= 10000)
-    : [year, year + 1];
-  for (const termYear of termYears) for (let index = termYear === 1 ? 1 : 0; index < (termYear === 10000 ? 1 : 24); index++) {
-    const utcInstant = getUtcSolarTermTimestamp(SolarTerm.fromIndex(termYear, index));
+  const startYear = new Date(start + OFFSET).getUTCFullYear();
+  const endYear = new Date(Math.max(start, end - 1000) + OFFSET).getUTCFullYear();
+  const termYears: number[] = [];
+  for (let termYear = Math.max(0, startYear - 1); termYear <= Math.min(10000, endYear + 1); termYear++) {
+    termYears.push(termYear);
+  }
+  for (const termYear of termYears) for (let index = 0; index < 24; index++) {
+    const utcInstant = getUtcSolarTermTimestamp(getSolarTerm(termYear, index));
     const instant = termTimestampBasis === 'historical-beijing-label' ? utcTimestampToHistoricalBeijingLabel(utcInstant) : utcInstant;
     for (const days of termOffsetsDays) add(instant + days * DAY);
   }

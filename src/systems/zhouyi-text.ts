@@ -4,6 +4,7 @@ import type { StaticDatasetLoader } from '../data/loaders/static-data';
 import type { ClassicExcerpt } from './classics/types';
 import { loadStaticDataset } from './static-data-loader';
 import { trigrams } from './trigrams';
+import { describeChange, selectChangePassages, zhouyiLineName } from './zhouyi-changes';
 
 export type Hexagram = { id: number; name: string; shortName: string; upper: string; lower: string; palace: string; guaCi: string; tuanCi: string; daXiang: string;
   wenYan?: string; yongCi?: string; yaos: Array<{ position: number; positionName: string; yaoCi: string; xiaoXiang: string; explanation?: string }>; sourceRevision: number };
@@ -17,7 +18,7 @@ export type ZhouyiWingEntry = {
 };
 export const source = Object.freeze({
   title: '《周易》六十四卦', edition: '项目转录，按维基文库逐卦页面核对；校订于 2026-09-11', attribution: '维基文库《周易》各页贡献者',
-  license: 'CC BY-SA 4.0；古典原文本身属公版', licenseUrl: 'https://creativecommons.org/licenses/by-sa/4.0/',
+  license: 'CC BY-SA 4.0；古典原文本身属公版',
   note: '转录使用简体字形，卦辞和爻辞去掉段末句号；卦名与卦序沿用项目资料，未对不同古籍底本进行异文校勘。',
 });
 
@@ -71,7 +72,6 @@ export function getAllWings(): readonly ZhouyiWingEntry[] {
   return entries;
 }
 
-export function sourceUrl(hexagram: Hexagram) { return `https://zh.wikisource.org/w/index.php?oldid=${hexagram.sourceRevision}`; }
 export function findHexagram(value: number | string, hexagrams = getAllHexagrams()) {
   if (typeof value === 'number') return hexagrams.find((item) => item.id === value);
   const name = value.trim().replace(/卦$/u, '').replace(/遯/g, '遁');
@@ -79,8 +79,8 @@ export function findHexagram(value: number | string, hexagrams = getAllHexagrams
 }
 
 export function formatZhouyiSource(edition: typeof source, suffix: string = edition.note) {
-  const { attribution, license, licenseUrl } = edition;
-  return `${attribution}；${edition.edition}；${license}（${licenseUrl}）。${suffix}`;
+  const { attribution, license } = edition;
+  return `${attribution}；${edition.edition}；${license}。${suffix}`;
 }
 
 export function paginateZhouyiEntries<T>(entries: T[], offset: number, limit: number) {
@@ -97,10 +97,11 @@ export function hexagramClassics(originalName: string, changedName: string, movi
   const selected = original.yaos.filter((line) => moving.includes(line.position));
   if (selected.length !== new Set(moving).size) throw new Error('六爻动爻位置与周易资料不一致。');
   return [`本卦《${original.name}》卦辞：${original.guaCi}；${original.tuanCi}；${original.daXiang}`,
-    ...selected.map((line) => `${line.positionName}爻辞：${line.yaoCi}；${line.xiaoXiang}`),
+    ...selected.map((line) => `${zhouyiLineName(original, line.position)}爻辞：${line.yaoCi}；${line.xiaoXiang}`),
     ...(selected.length === 6 && original.yongCi ? [`${original.id === 1 ? '用九' : '用六'}：${original.yongCi}`] : []),
     ...(changed.id !== original.id ? [`变卦《${changed.name}》卦辞：${changed.guaCi}；${changed.daXiang}`] : []),
-    `经文来源：${formatZhouyiSource(source, `本卦版本：${sourceUrl(original)}${changed.id !== original.id ? `；变卦版本：${sourceUrl(changed)}` : ''}。${source.note}`)}`].join('\n');
+    describeChange(selectChangePassages(original, changed, moving)),
+    `经文来源：${formatZhouyiSource(source)}`].join('\n');
 }
 
 const trigramAliases = new Map(Object.values(trigrams).flatMap(({ name, symbol, nature }) =>
@@ -131,7 +132,7 @@ function normalizeWingFilter(wing?: string): string[] | null {
   if (!wing) return null;
   const cleaned = wing.trim().replace(/[《》]/g, '');
   if (!cleaned) return null;
-  return WING_ALIASES[cleaned] ?? [cleaned];
+  return Object.hasOwn(WING_ALIASES, cleaned) ? WING_ALIASES[cleaned] : [cleaned];
 }
 
 export function normalizeTrigram(raw: unknown): string | null {
@@ -192,14 +193,11 @@ function extractShuoguaTrigramQuote(trigram: string, wings = getAllWings()): str
   return parts.length ? parts.join(' ') : null;
 }
 
-const ZHOUYI_WINGS_URL = 'https://zh.wikisource.org/wiki/%E5%91%A8%E6%98%93';
-
 function wingExcerpt(
   excerpt: Pick<ClassicExcerpt, 'book' | 'chapter' | 'title' | 'quote' | 'condition' | 'variantNote'>,
-  url = ZHOUYI_WINGS_URL,
 ): ClassicExcerpt {
-  const edition = `${source.edition}（${url}）`;
-  return { ...excerpt, textType: 'verbatim', edition, provenance: { status: 'verified', sourceUrl: url, edition } };
+  const { edition } = source;
+  return { ...excerpt, textType: 'verbatim', edition, provenance: { status: 'verified', edition } };
 }
 
 /** 按本卦/体用八卦提取《说卦传》八卦类象与《文言》《系辞》经典片段。 */
@@ -250,7 +248,7 @@ export function selectZhouyiWingClassics({
     const hexagram = orig?.id === id ? orig : changed?.id === id ? changed : undefined;
     if (!hexagram) continue;
     const quote = wings().find((entry) => entry.id === wingId)?.text.split('\n')[0];
-    if (quote) results.push(wingExcerpt({ book: '周易·文言传', chapter, title, quote, condition }, sourceUrl(hexagram)));
+    if (quote) results.push(wingExcerpt({ book: '周易·文言传', chapter, title, quote, condition }));
   }
 
   if (typeof movingCount === 'number' && movingCount > 0) {

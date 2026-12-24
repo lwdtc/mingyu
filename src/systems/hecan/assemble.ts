@@ -9,6 +9,7 @@ import {
 import { getCivilDateTimeAtFixedOffset } from '../shared/civil-time';
 import { formatCivilDateTime, formatFixedTimezoneOffset } from '../shared/fixed-offset-time';
 import { parseQuestionContext } from '../question-context';
+import { formatPromptQuestion, joinPromptQuestion, promptInlineValue, quoteBodyQuestionHeadings, quotePromptSubheadings } from '../../prompt/prompt-question';
 import {
   evaluateHecanCorroborations,
   formatPairedCorroborationSection,
@@ -18,6 +19,11 @@ import {
   buildEvidenceCard,
   buildMultiHecanTopicFocus,
   extractHecanAnchor,
+  inferHecanBirthFromMap,
+  readHecanBirth,
+  resolveHecanReferenceDate,
+  resolveHecanIsMinor,
+  sanitizeHecanMinorText,
   splitTopHeadingBlocks,
   SYSTEM_TERM_MAP,
 } from './evidence';
@@ -88,7 +94,7 @@ function formatBaziZiweiAlignmentSection(
     const localStart = formatCivilDateTime(getCivilDateTimeAtFixedOffset(new Date(item.startTimestamp), item.timezone)).replace('T', ' ');
     const localEnd = formatCivilDateTime(getCivilDateTimeAtFixedOffset(new Date(item.endTimestamp), item.timezone)).replace('T', ' ');
     const tzLabel = `UTC${formatFixedTimezoneOffset(item.timezone)}`;
-    return `- 交集段 ${idx}：[${localStart}, ${localEnd}) ${tzLabel}（UTC ${new Date(item.startTimestamp).toISOString()} 至 ${new Date(item.endTimestamp).toISOString()} 不含终点）｜八字段#${item.baziIndex}[${pillarStr || '-'}${pattern ? `·${pattern}` : ''}] ｜ 紫微候选#${item.ziweiIndex}[${zwSummary}]`;
+    return `- 交集段 ${idx}：[${localStart}, ${localEnd}) ${tzLabel}｜八字段#${item.baziIndex}[${pillarStr || '-'}${pattern ? `·${pattern}` : ''}] ｜ 紫微候选#${item.ziweiIndex}[${zwSummary}]`;
   });
 
   return [
@@ -119,28 +125,32 @@ function formatBaziZiweiSupplementaryBalanceLines(
 function buildMultiHecanContract(params: {
   computedSystems: readonly HecanSystemId[];
   question: string;
-  flowYear: number | null;
   alignmentStatus: 'exact' | 'candidates' | 'incompatible' | 'none';
   hasUnknownTime: boolean;
   hasExactBaziZiweiBalance: boolean;
   hasAnyCorroboration: boolean;
   hasUnpairedSystems: boolean;
   includeClassics: boolean;
+  isMinor: boolean;
   promptPrefs?: HecanPromptPrefs;
 }): string {
-  const { computedSystems, question, flowYear, alignmentStatus, hasUnknownTime,
-    hasExactBaziZiweiBalance, hasAnyCorroboration, hasUnpairedSystems, includeClassics, promptPrefs } = params;
+  const { computedSystems, question, alignmentStatus, hasUnknownTime,
+    hasExactBaziZiweiBalance, hasAnyCorroboration, hasUnpairedSystems, includeClassics, isMinor, promptPrefs } = params;
   const custom = promptPrefs?.customFramework?.trim();
-  const customSection = custom ? `【用户自定义规则框架】\n${custom}` : '';
+  const customSection = custom ? `【用户自定义规则框架】\n${quotePromptSubheadings(custom)}` : '';
   if (promptPrefs?.enableContract === false) return customSection;
 
   const termRules = computedSystems.map((id) => SYSTEM_TERM_MAP[id]).join('、');
-  const topic = question ? parseQuestionContext(question).inferredTopic : 'general';
+  const parsed = question ? parseQuestionContext(question) : undefined;
+  const topic = parsed?.inferredTopic ?? 'general';
+  const secondaryTopic = parsed?.allTopics?.find((t) => t !== 'general' && t !== topic);
   const topicFocus = buildMultiHecanTopicFocus(
     topic,
     computedSystems,
     hasAnyCorroboration,
     hasUnpairedSystems,
+    isMinor,
+    secondaryTopic,
   );
 
   const isMulti = computedSystems.length >= 2;
@@ -183,6 +193,7 @@ export function assembleFullHecanResult(params: {
   question: string;
   options?: {
     flowYear?: number | null;
+    referenceTime?: string;
     includeClassics?: boolean;
     promptPrefs?: HecanPromptPrefs;
   };
@@ -220,7 +231,7 @@ export function assembleFullHecanResult(params: {
 
   // Layer 1: 命主基准与合参范围
   const layer1Lines = [
-    `性别：${genderText}；出生：${formatBirthSummary(person)}`,
+    `性别：${genderText}；出生：${promptInlineValue(formatBirthSummary(person))}`,
     [
       `已选体系（共 ${computedSystems.length} 套）：${computedLabels.join('、') || '无'}`,
       flowYear ? `参考流年：${flowYear} 年` : '',
@@ -233,9 +244,9 @@ export function assembleFullHecanResult(params: {
       : alignment?.kind === 'incompatible'
         ? `时间对齐：不兼容（${alignment.reason}）`
         : '',
-    baziZiweiError ? `八字与紫微互证计算失败：${baziZiweiError}` : '',
+    baziZiweiError ? `八字与紫微互证计算失败：${promptInlineValue(baziZiweiError)}` : '',
     omitted.length > 0
-      ? `未纳入：${omitted.map((o) => `${o.label}（${o.reason}）`).join('、')}`
+      ? `未纳入：${omitted.map((o) => `${promptInlineValue(o.label)}（${promptInlineValue(o.reason)}）`).join('、')}`
       : '',
   ].filter(Boolean);
   const layer1 = `【命主基准与合参范围】\n${layer1Lines.join('\n')}`;
@@ -245,9 +256,16 @@ export function assembleFullHecanResult(params: {
     : '';
 
   // Layer 2: 跨体系主题矩阵
-  const topic = parseQuestionContext(cleanQuestion).inferredTopic;
+  const parsedQuestion = parseQuestionContext(cleanQuestion);
+  const topic = parsedQuestion.inferredTopic;
+  const isMinor = resolveHecanIsMinor({
+    birth: readHecanBirth(person.birth) ?? inferHecanBirthFromMap(computedMap),
+    birthYear: parsedQuestion.birthYear,
+    referenceDate: resolveHecanReferenceDate(computedMap, options?.referenceTime, flowYear),
+    question: cleanQuestion,
+  });
   const layer2 =
-    !hasIncompatibleAlignment ? buildCrossTopicMatrix(computedSystems, computedMap, topic) : '';
+    !hasIncompatibleAlignment ? buildCrossTopicMatrix(computedSystems, computedMap, topic, isMinor) : '';
 
   // Layer 3: 同源结构化互证与无共同量纲边界说明
   const hasExactBaziZiweiBalance =
@@ -263,13 +281,14 @@ export function assembleFullHecanResult(params: {
       copy.pairBoundary, formatCorroborationSection(corroboration), crossResonance?.formattedText,
       formatBaziZiweiSupplementaryBalanceLines(corroboration),
     ] : []),
-    ...pairedCorroborations.map(formatPairedCorroborationSection),
+    ...pairedCorroborations.map((pair) => formatPairedCorroborationSection(pair)),
     showUnpaired && fillTemplate(copy.unpairedBoundary, { systems: unpairedSystems.map(describe).join('、') }),
   ].filter(Boolean);
-  const layer3 = layer3Parts.length ? formatSections([{ title: '跨体系共振与分歧预筛', lines: layer3Parts }])
+  const rawLayer3 = layer3Parts.length ? formatSections([{ title: '跨体系共振与分歧预筛', lines: layer3Parts }])
     : hasUnknownTime ? copy.candidateOverview
     : hasIncompatibleAlignment ? copy.incompatibleOverview
     : computedSystems.length >= 2 ? copy.independentOverview : '';
+  const layer3 = isMinor && rawLayer3 ? sanitizeHecanMinorText(rawLayer3) : rawLayer3;
 
   // Layer 4: 各体系精要证据卡（全 8 体系）
   const layer4Cards = computedSystems
@@ -278,7 +297,8 @@ export function assembleFullHecanResult(params: {
       const label = HECAN_SYSTEM_MAP.get(id)?.label ?? id;
       const body = buildEvidenceCard(id, computedMap[id]!);
       if (!body) return '';
-      return `【${num}、${label}精要】\n${body}`;
+      const safeBody = isMinor ? sanitizeHecanMinorText(body) : body;
+      return `【${num}、${label}精要】\n${safeBody}`;
     })
     .filter(Boolean);
 
@@ -298,22 +318,23 @@ export function assembleFullHecanResult(params: {
     ? formatSections([{ title: '典籍参考', lines: classicLines.slice(0, 10) }]) : copy.emptyClassics;
 
   // Layer 5: 问题 + 定制契约
-  const questionSection = `【问题】\n${cleanQuestion}`;
+  const questionSection = formatPromptQuestion(cleanQuestion);
   const contractSection = buildMultiHecanContract({
     computedSystems,
     question: cleanQuestion,
-    flowYear,
     alignmentStatus: alignment?.kind ?? 'none',
     hasUnknownTime,
     hasExactBaziZiweiBalance,
     hasAnyCorroboration,
     hasUnpairedSystems: unpairedSystems.length > 0,
     includeClassics,
+    isMinor,
     promptPrefs: options?.promptPrefs,
   });
   const sections = [layer1, alignmentSection, layer2, layer3,
-    ...layer4Cards, classicsSection, contractSection, questionSection];
-  const text = formatSections(sections.map((body) => ({ lines: [body] })));
+    ...layer4Cards, classicsSection, contractSection];
+  const body = formatSections(sections.map((block) => ({ lines: [block] })));
+  const text = joinPromptQuestion(quoteBodyQuestionHeadings(body), questionSection);
 
   const charts: Partial<Record<HecanSystemId, unknown>> = {};
   for (const id of computedSystems) {

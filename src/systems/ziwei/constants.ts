@@ -2,6 +2,7 @@ import catalog from './data/constants-catalog.json';
 import rules from './data/star-rules.json';
 import { freezeJsonValue } from '../../core/json-value';
 import starBrightness from './data/star-brightness.json';
+import auxiliaryStarBrightness from './data/auxiliary-star-brightness.json';
 import type {
   Brightness,
   BrightnessSchool,
@@ -15,7 +16,8 @@ import type {
   YinYang,
 } from './types';
 
-import { HEAVENLY_STEMS as stems, EARTHLY_BRANCHES as branches } from '../shared/ganzhi-constants';
+import { HEAVENLY_STEMS as stems, EARTHLY_BRANCHES as branches, getMonthStemIndex } from '../shared/ganzhi-constants';
+import { civilShichenHours } from '../shared/shichen';
 
 export const HEAVENLY_STEMS: readonly HeavenlyStem[] = stems;
 export const EARTHLY_BRANCHES: readonly EarthlyBranch[] = branches;
@@ -26,10 +28,15 @@ export const ZODIAC_BY_BRANCH: Record<EarthlyBranch, string> = rules.ZODIAC_BY_B
 
 export const CHINESE_TIME: readonly string[] = rules.CHINESE_TIME;
 
-export const TIME_RANGE: readonly string[] = rules.TIME_RANGE;
+const clockLabel = (hour: number) => `${String(hour % 24).padStart(2, '0')}:00`;
+export const TIME_RANGE: readonly string[] = CHINESE_TIME.map((_, index) => {
+  const { startHour, endHour } = civilShichenHours(index);
+  return `${clockLabel(startHour)}~${clockLabel(endHour)}`;
+});
 
 /** 五虎遁：年干起寅首月干 */
-export const TIGER_RULE: Record<HeavenlyStem, HeavenlyStem> = rules.TIGER_RULE as Record<HeavenlyStem, HeavenlyStem>;
+export const TIGER_RULE = Object.fromEntries(HEAVENLY_STEMS.map((stem, index) =>
+  [stem, HEAVENLY_STEMS[getMonthStemIndex(index, 0)]])) as Record<HeavenlyStem, HeavenlyStem>;
 
 export const FIVE_ELEMENTS_CLASS_VALUE: Record<FiveElementsClass, number> = rules.classValue;
 
@@ -60,20 +67,29 @@ export const BRANCH_META: Record<EarthlyBranch, { yinYang: YinYang; soul: string
  */
 export const STAR_BRIGHTNESS: Record<string, readonly Brightness[]> = starBrightness as Record<string, readonly Brightness[]>;
 
+/** 补全六吉（左右魁钺）、六煞余星（空劫）及禄存天马的十二宫庙旺表（寅宫起索引 0），与主表 20 星合为 28 星完整亮度体系。 */
+export const AUXILIARY_STAR_BRIGHTNESS: Record<string, readonly Brightness[]> = auxiliaryStarBrightness as Record<string, readonly Brightness[]>;
+
 /** 流派差异庙旺校勘表，仅覆盖与现行主表不同的星宫（寅宫起索引 0）。 */
 export const STAR_BRIGHTNESS_OVERRIDES: Record<
   Exclude<BrightnessSchool, 'default'>,
   Record<string, Partial<Record<number, Brightness>>>
 > = {
   quanshu: {
-    紫微: { 0: '庙' },
+    紫微: { 0: '庙', 6: '庙', 10: '庙' },
     天机: { 2: '庙', 8: '庙' },
-    天同: { 0: '旺', 4: '不' },
+    天同: { 0: '旺', 4: '不', 5: '陷' },
+    太阴: { 6: '旺' },
+    巨门: { 5: '陷', 11: '陷' },
     文曲: { 4: '庙' },
+    左辅: { 9: '平' },
+    右弼: { 9: '平' },
   },
   zhongzhou: {
-    文昌: { 1: '平' },
-    文曲: { 4: '陷' },
+    文昌: { 1: '平', 7: '利' },
+    文曲: { 1: '利', 4: '陷' },
+    天府: { 1: '平' },
+    天相: { 11: '得' },
   },
 };
 
@@ -109,6 +125,12 @@ export const SUIQIAN_12_STARS_DEFAULT: readonly string[] = rules.SUIQIAN_12_STAR
 export const SUIQIAN_12_STARS_ZHONGZHOU: readonly string[] = rules.SUIQIAN_12_STARS_ZHONGZHOU;
 
 export const JIANGQIAN_12_STARS: readonly string[] = rules.JIANGQIAN_12_STARS;
+
+export const ZIWEI_GOOD_AUX_STARS = new Set(['文昌', '文曲', '左辅', '右弼', '天魁', '天钺', '禄存', '天马']);
+export const ZIWEI_FOUR_MALEFICS = ['火星', '铃星', '擎羊', '陀罗'] as const;
+export const ZIWEI_KONG_JIE_STARS = ['地空', '地劫'] as const;
+export const ZIWEI_SHA_AUX_STARS: ReadonlySet<string> = new Set([...ZIWEI_FOUR_MALEFICS, ...ZIWEI_KONG_JIE_STARS]);
+export const ZIWEI_VOID_STARS = new Set(['地空', '地劫', '空亡', '截空', '旬空']);
 
 export type HoroscopeStarKey =
   | 'tiankui' | 'tianyue' | 'wenchang' | 'wenqu' | 'lucun'

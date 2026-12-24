@@ -6,7 +6,7 @@ import {
   getSolarTermBoundaries, getSolarTermTime, getUtcSolarTermTimestamp,
   historicalBeijingLabelToUtcTimestamp, solarTimeFromCivilParts,
 } from '../calendar';
-import { getQimenDayGanZhi } from './calendar-cache';
+import { getQimenDayGanZhi, qimenDayDifference as dayDiff, qimenTermPhaseIndex } from './calendar-cache';
 import { applyBirthSolarCorrection } from '../birth-time';
 import { trueSolarTime } from '../astronomy/true-solar';
 import {
@@ -40,7 +40,6 @@ function rule(term: string) {
 
 const upperFuTou = new Set(catalog.upperFuTou);
 const yuanNames = catalog.yuanNames;
-const dayDiff = (from: SolarDay, to: SolarDay) => Math.round(Number(to.getJulianDay()) - Number(from.getJulianDay()));
 export type QimenTermClock = (timestamp: number) => Parameters<typeof solarTimeFromCivilParts>[0];
 
 export function qimenBirthSolarTermClock(longitude: number, timezone: number): QimenTermClock {
@@ -51,10 +50,10 @@ export function qimenBirthSolarTermClock(longitude: number, timezone: number): Q
   };
 }
 
-const qimenDay = (time: ReturnType<typeof solarTimeFromCivilParts>) =>
+export const qimenDay = (time: ReturnType<typeof solarTimeFromCivilParts>) =>
   time.getHour() >= 23 ? time.getSolarDay().next(1) : time.getSolarDay();
 
-const termDay = (term: SolarTerm, offsetMinutes = 480, timeZoneId?: string, clock?: QimenTermClock) => {
+export const qimenTermDay = (term: SolarTerm, offsetMinutes = 480, timeZoneId?: string, clock?: QimenTermClock) => {
   if (clock) return qimenDay(solarTimeFromCivilParts(clock(getUtcSolarTermTimestamp(term))));
   if (offsetMinutes === 480 && !timeZoneId) {
     const localTime = getSolarTermTime(term);
@@ -77,22 +76,25 @@ export function getQimenJuShu(
   offsetMinutes = 480,
   timeZoneId?: string,
   termClock?: QimenTermClock,
+  referenceTimestamp?: number,
 ): QimenJuShuResult {
   if (juMethod !== 'chaibu' && juMethod !== 'zhirun' && juMethod !== 'maoshan') throw new Error(`未知的奇门定局方法：${String(juMethod)}。`);
   const time = solarTimeFromCivilParts(solar);
   const today = qimenDay(time);
-  const dayOfTerm = (term: SolarTerm) => termDay(term, offsetMinutes, timeZoneId, termClock);
-  const timestamp = reference
-    ? beijingSolarTimeToUtcTimestamp(solarTimeFromCivilParts(reference))
-    : offsetMinutes === 480 && !timeZoneId
-      ? beijingSolarTimeToUtcTimestamp(time)
-      : historicalBeijingLabelToUtcTimestamp(civilDateTimeToUtcTimestamp(solar, offsetMinutes / 60));
+  const dayOfTerm = (term: SolarTerm) => qimenTermDay(term, offsetMinutes, timeZoneId, termClock);
+  const timestamp = referenceTimestamp !== undefined
+    ? referenceTimestamp
+    : reference
+      ? beijingSolarTimeToUtcTimestamp(solarTimeFromCivilParts(reference))
+      : offsetMinutes === 480 && !timeZoneId
+        ? beijingSolarTimeToUtcTimestamp(time)
+        : historicalBeijingLabelToUtcTimestamp(civilDateTimeToUtcTimestamp(solar, offsetMinutes / 60));
   const { active } = getSolarTermBoundaries(timestamp);
   if (!active) throw new Error('历表无法定位占时之前已交的节气。');
   const actualTerm = active.term;
   const actualJieQi = actualTerm.getName();
   if (juMethod === 'maoshan') {
-    const yuanIndex = Math.min(2, Math.floor((timestamp - active.utcTimestamp) / (5 * 86_400_000)));
+    const yuanIndex = qimenTermPhaseIndex(timestamp, active.utcTimestamp);
     const activeRule = rule(actualJieQi);
     return {
       isYangDun: activeRule.isYangDun, juShu: activeRule.ju[yuanIndex], yuan: yuanNames[yuanIndex],

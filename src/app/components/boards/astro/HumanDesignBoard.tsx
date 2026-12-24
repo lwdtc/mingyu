@@ -1,3 +1,4 @@
+import { WesternClockNote } from './WesternClockNote';
 import { useId, useState } from 'react';
 import type { PlanetaryReturnResult } from '../../../../systems/human-design/cycles';
 import { CENTERS_META, CHANNELS, type CenterId } from '../../../../systems/human-design/constants';
@@ -6,7 +7,7 @@ import { TermChipsBar } from '../shared/BoardPrimitives';
 import { BoardDensityToggle, useBoardDensity } from '../shared/board-density';
 import { BoardBadge, BoardHeader, BoardMetaGrid, BoardShell } from '../shared/BoardShell';
 import { asNumber, asRecord, asString, formatPersonalBoardTitle, records, strings, type BoardComponentProps, type UnknownRecord } from '../shared/types';
-import { AstroPanel, AstroSection, AstroTable, PANEL } from './AstroLayout';
+import { AstroPanel, AstroSection, AstroTable, PANEL, formatUtcZh } from './AstroLayout';
 import { readTypedAstroBoardData } from './board-utils';
 
 type HumanDesignData = MethodData<'human-design'>;
@@ -24,13 +25,6 @@ const CENTER_SHORT_ZH: Record<CenterId, string> = {
 
 function stripEnParens(text: string): string {
   return text.replace(/\s*[（(][A-Za-z][^）)]*[）)]/g, '').replace(/\s+/g, ' ').trim();
-}
-
-function formatUtcZh(raw: string): string {
-  const cleaned = raw.trim().replace(/\.\d+Z$/, 'Z');
-  const m = cleaned.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
-  if (!m) return cleaned.replace('T', ' ').replace(/Z$/, '');
-  return `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}（世界时）`;
 }
 
 const CHANNEL_MIDPOINTS: Record<string, readonly [number, number?]> = {
@@ -88,7 +82,7 @@ function BodyGraph({ chart }: { chart: HumanDesignData }) {
     return undefined;
   };
 
-  return <div className="wb-card hd-body-svg-card grid min-w-0 gap-2 rounded-lg border border-border bg-card p-2 max-sm:order-first max-sm:col-span-full">
+  return <div className="wb-card hd-body-svg-card grid min-w-0 gap-2 rounded-lg border border-border bg-card p-2 @max-[540px]:order-first @max-[540px]:col-span-full">
     <svg viewBox="0 0 400 546" className="hd-body-svg mx-auto block h-auto w-full max-w-[340px]" role="group" aria-label="人类图身体图">
       <defs>
         <pattern id={patternId} width="8" height="8" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
@@ -136,7 +130,7 @@ function BodyGraph({ chart }: { chart: HumanDesignData }) {
 }
 
 function PlanetColumn({ title, items, side }: { title: string; items: HumanDesignData['design']; side: 'design' | 'personality' }) {
-  return <div className={`${PANEL} hd-col-${side} max-sm:p-1`}>
+  return <div className={`${PANEL} hd-col-${side} @max-[540px]:p-1`}>
     <AstroTable aria-label={`${title}闸门与爻线表`} rows={items}
       caption={<caption className={`mb-1 text-left text-xs font-bold ${side === 'design' ? 'text-destructive' : ''}`}>{title}</caption>}
       columns={[
@@ -271,6 +265,9 @@ export function HumanDesignBoard({ method, data, result, personName }: BoardComp
         { text: [asString(profile?.code), asString(profile?.nameZh)].filter(Boolean).join(' '), tone: 'good' },
         { text: asString(chart.definition?.nameZh) ?? '' },
       ]} />
+    <WesternClockNote />
+    {strings(chart.basis?.solarProjection).map(text => <p className="wb-note-box" key={text}>{composite ? '命主一' : ''}{text}</p>)}
+    {strings(composite?.person2?.basis?.solarProjection).map(text => <p className="wb-note-box" key={'second'+text}>命主二{text}</p>)}
     <BoardMetaGrid items={[
       ['人生策略', stripEnParens(asString(type.strategyZh) ?? '—')],
       ['内在权威', stripEnParens(asString(chart.authority?.nameZh) ?? '—')],
@@ -278,11 +275,11 @@ export function HumanDesignBoard({ method, data, result, personName }: BoardComp
       ...(!simple ? [
         ['变量箭头', asString(chart.variables?.code) ?? '—'] as [string, string],
         ['正念 / 非我', `${stripEnParens(asString(type.signatureZh) ?? '')} / ${stripEnParens(asString(type.notSelfZh) ?? '')}`] as [string, string],
-        ['设计回溯', rollbackDays === undefined ? '—' : `-${rollbackDays} 天（太阳 -88°）`] as [string, string],
+        ['设计回溯', rollbackDays === undefined ? '—' : `-${Number(rollbackDays.toFixed(4))} 天（太阳 -88°）`] as [string, string],
       ] : []),
     ]} />
     {!simple && <TermChipsBar items={[stripEnParens(typeName), '内在权威', '人生角色', '能量中心']} category="人类图与玛雅" />}
-    <div className="hd-body-grid grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_minmax(0,1fr)] items-start gap-2 max-sm:grid-cols-2">
+    <div className="hd-body-grid grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_minmax(0,1fr)] items-start gap-2 @max-[540px]:grid-cols-2">
       <PlanetColumn title="设计（红 · 潜意识）" items={chart.design} side="design" />
       <BodyGraph chart={chart} />
       <PlanetColumn title="个性（黑 · 意识）" items={chart.personality} side="personality" />

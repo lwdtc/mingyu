@@ -1,13 +1,17 @@
+import { WesternClockNote } from './WesternClockNote';
+import { formatOrb } from '../../../../systems/astronomy/circle-math';
 import { useState } from 'react';
 import { CLASSICAL_PLANETS, WESTERN_PLANET_NAMES_ZH } from '../../../../systems/astrology/constants';
+import { formatHoraryTime, formatPlanetaryHour } from '../../../../systems/horary/time-format';
+import { horaryAspectRows, horaryRoles } from '../../../../systems/horary/significator-roles';
 import { formatAstroHouseSystem } from '../../../../systems/prompt-format';
 import { TermTrigger } from '../shared/BoardPrimitives';
 import { BoardHeader, BoardMetaGrid, BoardShell } from '../shared/BoardShell';
 import { angularDiff, toWheelPoint, ZodiacHouseWheelLayer, ZODIAC_WHEEL, svgButton } from '../shared/WheelSvg';
 import { DetailList, KvGrid } from '../shared/BoardLayout';
-import { AstroSection, AstroTable } from './AstroLayout';
+import { AstroSection, AstroTable, formatUtcZh } from './AstroLayout';
 import type { MethodData } from '../shared/method-types';
-import { type BoardComponentProps } from '../shared/types';
+import { strings, type BoardComponentProps } from '../shared/types';
 import { ASTRO_PLANET_GLYPHS, readTypedAstroBoardData } from './board-utils';
 
 type HoraryChartData = MethodData<'horary'>;
@@ -17,13 +21,6 @@ type HoraryMoonStep = NonNullable<HoraryChartData['moonFlow']>['lastAspect'];
 const SOLAR_CONDITION_ZH: Record<string, string> = { cazimi: '日心合相', combust: '灼伤', under_beams: '日光掩蔽' };
 const ASPECT_ZH: Record<string, string> = { conjunction: '合相', sextile: '六合', sextitle: '六合', square: '四分相', trine: '三合', opposition: '对冲' };
 const PHASE_ZH: Record<string, string> = { applying: '入相', separating: '出相', exact: '正相' };
-
-function formatUtcZh(raw?: string): string {
-  if (!raw) return '—';
-  const m = raw.trim().match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
-  if (!m) return raw;
-  return `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}（世界时）`;
-}
 
 function moonStep(step?: HoraryMoonStep | null) {
   if (!step) return '无';
@@ -116,6 +113,7 @@ function HoraryWheel({ chart, ascLon, mcLon, planets, cusps }: {
           {[
             selected.st.inSect === true ? '得时' : '失时',
             selected.st.retrograde === true ? '逆行℞' : '',
+            selected.st.outOfBounds ? '赤纬出界' : '',
             solarCondition(selected.st),
             `尊贵分 ${selected.st.dignityBreakdown?.total ?? 0}`,
           ].filter(Boolean).join(' · ')}
@@ -140,23 +138,24 @@ export function HoraryBoard({ method, data, result }: BoardComponentProps) {
   const sigAspects = chart.significatorAspects;
   const moonFlow = chart.moonFlow;
   const system = chart.houseSystem ?? (degenerateAxes ? '宫制不可用' : 'regiomontanus');
-  const pairs = [
-    ['1宫主 ↔ 事体主', sigAspects?.querentToQuesited],
-    ['月亮 ↔ 事体主', sigAspects?.moonToQuesited],
-    ['月亮 ↔ 1宫主', sigAspects?.moonToQuerent],
-  ] as const;
+  const pairs = horaryAspectRows(chart.querentLord, chart.quesitedLord);
+  const roles = horaryRoles(chart.querentLord, chart.quesitedLord);
 
   return <BoardShell className="horary-board-shell" ariaLabel="古典卜卦占星盘">
     <BoardHeader title="古典卜卦占星" subtitle={`${formatUtcZh(chart.utcIso)} ｜ ${formatAstroHouseSystem(system)}`}
       badges={[
-        { text: strictures.length ? `审盘警示 ${strictures.length} 项` : degenerateAxes ? '盘轴退化' : '盘面有效', tone: !degenerateAxes && chart.isChartFitForJudgment === true ? 'good' : 'warn' },
-        { text: isVoid ? '月亮空亡' : '月亮有传相', tone: isVoid ? 'warn' : 'accent' },
+        { text: strictures.length ? `审盘警示 ${strictures.length} 项` : degenerateAxes ? '盘轴退化' : roles.gap ? '征象缺证' : '盘面有效', tone: !roles.gap && !degenerateAxes && chart.isChartFitForJudgment === true ? 'good' : 'warn' },
+        { text: isVoid ? '月亮空亡' : '月亮出座前有入相', tone: isVoid ? 'warn' : 'accent' },
       ]} />
+    <WesternClockNote />
+    {strings(chart.solarProjection).map(text => <p className="wb-note-box" key={text}>{text}</p>)}
     <BoardMetaGrid items={[
       ['上升点', asc?.formattedDeg ?? '—'],
       ['中天', mc?.formattedDeg ?? '—'],
       ['事体宫位', chart.quesitedHouseLabelZh ?? '—'],
       ['得时区间', chart.sect === 'day' ? '日生盘' : '夜生盘'],
+      ['起卦时刻', chart.utcIso ? formatHoraryTime(chart, chart.utcIso) : '—'],
+      ['行星时', formatPlanetaryHour(chart)],
       ['合根性', chart.radicality?.reasonZh ?? '—'],
     ]} />
     <div className="horary-layout grid min-w-0 items-start gap-3 grid-cols-[repeat(auto-fit,minmax(min(100%,17rem),1fr))]">
@@ -169,14 +168,17 @@ export function HoraryBoard({ method, data, result }: BoardComponentProps) {
           <DetailList items={strictures.map((r) => ({ description: r.messageZh, tone: 'bad' }))} />
         </AstroSection>}
         <AstroSection title="成事征象与月亮动向">
+          {roles.note && <p className="wb-note-box">{roles.note}{roles.gap ? '，不据此断成败或应期。' : '。'}</p>}
           <KvGrid className="grid gap-1 text-xs" rowClassName="flex flex-wrap justify-between gap-1 border-b border-border pb-1"
-            facts={pairs.map(([label, aspect]) => {
+            facts={pairs.map(({ key, label, reason }) => {
+              if (reason) return { label, value: reason };
+              const aspect = sigAspects?.[key];
               const type = aspect?.aspect ?? '', phase = aspect?.phase ?? '';
               return { label, value: aspect
-                ? `${ASPECT_ZH[type.toLowerCase()] ?? type}（${PHASE_ZH[phase.toLowerCase()] ?? phase}，相位偏差 ${String(aspect.orb ?? '')}°）`
+                ? `${ASPECT_ZH[type.toLowerCase()] ?? type}（${PHASE_ZH[phase.toLowerCase()] ?? phase}，相位偏差 ${typeof aspect.orb === 'number' ? formatOrb(aspect.orb) : '—'}°）`
                 : '无符合阈值的托勒密相位' };
             })} />
-          <p className="wb-note-box">月亮上一出相：{moonStep(moonFlow?.lastAspect)} ｜ 下一入相：{moonStep(moonFlow?.nextAspectBeforeSignExit)}</p>
+          <p className="wb-note-box">月亮{moonFlow?.lastAspect?.phase === 'exact' ? '当前正相' : '上一出相'}：{moonStep(moonFlow?.lastAspect)} ｜ 下一入相：{moonStep(moonFlow?.nextAspectBeforeSignExit)}</p>
           <DetailList items={([
             ['光线传递', chart.lightTransfers ?? []],
             ['互容关系', chart.mutualReceptions ?? []],
@@ -188,22 +190,22 @@ export function HoraryBoard({ method, data, result }: BoardComponentProps) {
           )} />
         </AstroSection>
         <AstroSection title="古典七星落位与尊贵">
-          <AstroTable className="horary-planet-table grid gap-1 text-xs" aria-label="古典七星落位与尊贵表"
+          <AstroTable className="horary-planet-table text-xs" aria-label="古典七星落位与尊贵表"
             rows={CLASSICAL_PLANETS.flatMap((key) => {
               const st = planets[key as keyof typeof planets];
               return st ? [[key, st] as const] : [];
             })}
             rowKey={([key]) => key}
             columns={[
-              ['星体', ([key, st]) => <><strong>{ASTRO_PLANET_GLYPHS[key]} {st.nameZh ?? WESTERN_PLANET_NAMES_ZH[key]}</strong>{st.retrograde && ' ℞'}</>],
+              ['星体', ([key, st]) => <><strong>{ASTRO_PLANET_GLYPHS[key]} {st.nameZh ?? WESTERN_PLANET_NAMES_ZH[key]}</strong>{st.retrograde && ' ℞'}{st.outOfBounds && ' 赤纬出界'}</>],
               ['黄道宫度', ([, st]) => `${st.formattedDeg ?? `${st.signZh ?? ''} ${st.signDeg ?? ''}`}${st.house !== null && st.house !== undefined ? ` · ${st.house}宫` : ''}`],
               ['得时 / 状态', ([key, st]) => [st.inSect ? '得时' : '失时', solarCondition(st), key === chart.querentLord && '1宫主', key === chart.quesitedLord && '事体主'].filter(Boolean).join(' · ')],
               ['先天 / 后天尊贵', ([, st]) => st.dignities?.length ? `${st.dignities.join(' · ')}（${st.dignityBreakdown?.total ?? 0}分）` : `${st.dignityBreakdown?.total ?? 0}分`],
             ]} />
         </AstroSection>
-        <div className="horary-terms grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap">
+        <div className="horary-terms flex flex-wrap gap-1.5">
           {['日生夜生', '映点与反映点', '灼伤与日光掩蔽', '互容与接纳'].map((label) => (
-            <TermTrigger key={label} label={label} query={label} className="justify-center" fallback={{ category: '西占与星曜' }} />
+            <TermTrigger key={label} label={label} query={label} fallback={{ category: '西占与星曜' }} />
           ))}
         </div>
       </div>

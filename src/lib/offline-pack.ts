@@ -5,6 +5,7 @@ import {
 import { isStructuredDataShardPath, isValidDataShard, matchesQizhengShardDigest } from '../data/loaders/data-shard-validation';
 import { warnDev } from './dev-log';
 import { withDeadline, waitFor } from './abort';
+import { isQuotaExceededError } from './storage-quota';
 
 const manifestUrl = '/pwa-offline-manifest.json';
 const shellCacheName = (version: string) => `mingyu-v2-static-${version}`;
@@ -19,8 +20,10 @@ export async function fetchOfflineManifest(fetcher: typeof fetch = fetch, signal
 }
 async function validAsset(url: string, response: Response | undefined, deep = false): Promise<boolean> {
   if (!hasOfflineAssetType(url, response)) return false;
-  if (!deep || !url.endsWith('.json')) return true;
+  if (!deep) return true;
   try {
+    // A zero-byte 200 response still has a ReadableStream and can have the expected MIME.
+    if (!url.endsWith('.json')) return (await response.clone().arrayBuffer()).byteLength > 0;
     if (url.startsWith('/qizheng-period-data/') && !await matchesQizhengShardDigest(response, url.split('/').at(-1)!)) return false;
     const data: unknown = await response.clone().json();
     return !isStructuredDataShardPath(url) || isValidDataShard(url, data);
@@ -88,7 +91,7 @@ export async function downloadOfflinePack(
         if (signal.aborted) return;
         result.failed++;
         log(error);
-        if (error instanceof DOMException && error.name === 'QuotaExceededError') {
+        if (isQuotaExceededError(error)) {
           batch.abort();
           options?.onQuotaExceeded?.();
         }

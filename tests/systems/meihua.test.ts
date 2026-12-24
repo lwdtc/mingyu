@@ -1,10 +1,13 @@
+import { workerPost } from '../fixtures/worker';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { calculate, reprompt } from '../../src/core';
 import { generateMeihuaChart } from '../../src/systems/meihua/chart';
 import { analyzeMeihuaEvidence } from '../../src/systems/meihua/evidence';
-import worker from '../../src/worker';
 import { PROMPT_CATALOG as catalog } from '../../src/prompt/prompt-catalog';
+import { buildJinkoujueTopicFocusBlock } from '../../src/systems/jinkoujue/topic-focus';
+import { buildMeihuaTopicFocusBlock } from '../../src/systems/meihua/topic-focus';
+import { buildTaiyiTopicFocusBlock } from '../../src/systems/taiyi/topic-focus';
 
 const currentTime = '2025-01-01T00:00:00Z';
 const base = { question: '工作如何', currentTime };
@@ -47,7 +50,7 @@ test('观梅先天应期取兑卦庚辛、申酉卦气', async () => {
 });
 
 test('后天方位保留卦数加时数，整除六标明余零取上爻', async () => {
-  const { data, prompt } = await calculate('meihua', {
+  const { data } = await calculate('meihua', {
     ...base, currentTime: '2025-01-16T12:00:00+08:00',
     meihua: { method: 'direction', objectType: 'heaven', direction: 'east' },
   });
@@ -77,13 +80,20 @@ test('随机起卦覆盖六十四卦与六个动爻，结果不暴露内部随�
   assert.equal(names.size, 64);
 });
 
+test('梅花阻力提示区分主卦与互卦的克泄，避免重复列出反证段', async () => {
+  const { prompt } = await calculate('meihua', { ...base, meihua: { method: 'number', number: 135 } });
+  assert.match(prompt.text, /阻力提示：主卦山风蛊：.*体卦月令囚.*互卦雷泽归妹：体互克原体、原体生用互而泄耗/);
+  assert.doesNotMatch(prompt.text, /【反证】/);
+});
+
 test('每种起法的提示词引用实际卦爻证据、经典和所选口径', async () => {
   for (const settings of examples) {
     const result = await calculate('meihua', { ...base, meihua: settings, prompt: { schools: ['tiyong', 'xiangshu'], includeClassics: true } });
     const evidence = result.data.evidenceAnalysis;
-    for (const field of ['hexagramStructureFacts', 'yaoStructureFacts', 'stages', 'transitionFacts', 'counterEvidenceFacts', 'timingFacts', 'traditionalFacts'] as const) {
+    for (const field of ['hexagramStructureFacts', 'yaoStructureFacts', 'stages', 'transitionFacts', 'traditionalFacts'] as const) {
       for (const fact of evidence[field]) assert.ok(result.prompt.text.includes(fact.promptText), `${settings.method}/${field}`);
     }
+    assert.ok(evidence.timingFacts.length > 0 && result.prompt.text.includes('【应期条件】'));
     assert.equal(evidence.yaoStructureFacts.length, 6); assert.equal(evidence.stages.length, 3);
     assert.match(result.prompt.text, /多口径合参/); assert.match(result.prompt.text, /经典依据/);
   }
@@ -96,7 +106,7 @@ test('随机原卦追问和主题选项使用同一卦面', async () => {
     for (const subtopic of (catalog.meihua.subtopics as Record<string, { id: string; label: string }[]>)[topic] ?? []) {
       const next = await reprompt({ method: 'meihua', result: random, question: '接下来怎么做', prompt: { topicId: topic, subtopicId: subtopic.id } });
       assert.ok(next.prompt.text.includes(random.data.originalName));
-      assert.ok(next.prompt.text.split('【任务】')[1].includes(subtopic.label));
+      assert.ok(next.prompt.text.split('【解读选择】')[1].includes(subtopic.label));
       assert.doesNotMatch(JSON.stringify(next), /随机轨迹|随机种子|\breplay\b|重放/i);
     }
   }
@@ -139,8 +149,7 @@ test('梅花复用盘面重新验证取数和关键事实，不接受无效输�
 });
 
 test('Worker 的 HTTP 和 MCP 使用相同梅花盘面与提示词', async () => {
-  const env = { ASSETS: { fetch: async () => new Response('asset') }, ENABLED_METHODS: 'meihua' };
-  const send = (path: string, body: unknown) => worker.fetch(new Request(`https://local${path}`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify(body) }), env);
+  const send = workerPost('meihua');
   const input = { ...base, meihua: { method: 'number', number: 135 } };
   const http = await send('/api/calculate', { method: 'meihua', input });
   assert.equal(http.status, 200);
@@ -162,4 +171,144 @@ test('梅花易数支持真太阳时经度校正与追问复算', async () => {
   assert.match(next.prompt.text, /真太阳时/);
   await assert.rejects(() => calculate('meihua', { question: '缺经度', currentTime: iso, meihua: { method: 'time', timeStandard: 'true-solar' } }));
   await assert.rejects(() => calculate('meihua', { question: '多经度', currentTime: iso, meihua: { method: 'time', timeStandard: 'beijing', longitude: 116 } }));
+});
+
+
+test('梅花时间起卦晚子时 23:00 子初换日同步推进农历日与 00:00 零点换日对比', () => {
+  const lateZi = new Date('2025-01-16T23:30:00+08:00');
+  const forward = generateMeihuaChart(lateZi, { method: 'time', ziHourMode: '23:00' });
+  const zeroHour = generateMeihuaChart(lateZi, { method: 'time', ziHourMode: '00:00' });
+  assert.equal(forward.calculation.timeZhi, '子');
+  assert.equal(zeroHour.calculation.timeZhi, '子');
+  assert.equal(forward.calculation.day, 18);
+  assert.equal(zeroHour.calculation.day, 17);
+  const todayNoon = generateMeihuaChart(new Date('2025-01-16T12:00:00+08:00'), { method: 'time' });
+  const nextNoon = generateMeihuaChart(new Date('2025-01-17T12:00:00+08:00'), { method: 'time' });
+  assert.equal(forward.ganzhi.day, nextNoon.ganzhi.day);
+  assert.equal(zeroHour.ganzhi.day, todayNoon.ganzhi.day);
+  const defaultChart = generateMeihuaChart(lateZi, { method: 'time' });
+  assert.equal(defaultChart.calculation.day, forward.calculation.day);
+  assert.equal(defaultChart.ganzhi.day, forward.ganzhi.day);
+});
+
+const NOW = '2026-06-15T04:00:00Z';
+
+const TOPIC_CASES = [
+  { topic: '健康', question: '最近总是失眠乏力、身体不太舒服，健康调养需要注意什么？' },
+  { topic: '失物', question: '昨晚家门钥匙和证件弄丢了，还能找回来吗？' },
+  { topic: '抉择', question: '眼下有两个方案摆在面前，该留还是该转，怎么抉择？' },
+] as const;
+
+function extractBlock(text: string, headerPrefix: string): string {
+  const start = text.indexOf(headerPrefix);
+  assert.notEqual(start, -1, `缺少专轴标题：${headerPrefix}`);
+  const rest = text.slice(start);
+  const end = rest.indexOf('\n\n');
+  return (end === -1 ? rest : rest.slice(0, end)).trim();
+}
+
+function assertCompactAndSafe(label: string, block: string, expectedTitle: string) {
+  const lines = block.split('\n');
+  assert.equal(lines.length, 3, `${label} 应为紧凑 3 行`);
+  assert.ok(lines[0]!.startsWith(expectedTitle), `${label} 首行应为 ${expectedTitle}`);
+  assert.doesNotMatch(block, /总分|成功率|确诊|处方|用药/u, `${label} 不得输出总分、成功率或医疗诊断词`);
+}
+
+test('通用与空问题在梅花/金口诀/太乙专轴中零输出', async () => {
+  const genericQ = '最近整体情况怎么样？';
+  const [mh, jk, ty] = await Promise.all([
+    calculate('meihua', { question: genericQ, divinationTime: NOW, currentTime: NOW, meihua: { method: 'time' } }),
+    calculate('jinkoujue', { question: genericQ, divinationTime: NOW, currentTime: NOW, jinkoujue: { method: 'time' } }),
+    calculate('taiyi', { question: genericQ, currentTime: NOW, taiyi: { scope: 'hour', date: NOW } }),
+  ]);
+
+  assert.equal(buildMeihuaTopicFocusBlock(mh.data as never, ''), '');
+  assert.equal(buildMeihuaTopicFocusBlock(mh.data as never, genericQ), '');
+  assert.equal(buildJinkoujueTopicFocusBlock(jk.data as never, '   '), '');
+  assert.equal(buildJinkoujueTopicFocusBlock(jk.data as never, genericQ), '');
+  assert.equal(buildTaiyiTopicFocusBlock(ty.data.chart as never, ''), '');
+  assert.equal(buildTaiyiTopicFocusBlock(ty.data.chart as never, genericQ), '');
+
+  assert.doesNotMatch(mh.prompt.text, /【梅花占事专轴/u);
+  assert.doesNotMatch(jk.prompt.text, /【金口诀占事专轴/u);
+  assert.doesNotMatch(ty.prompt.text, /【太乙占事专轴/u);
+});
+
+test('梅花易数 代表性占事专轴真实联动体用旺衰、方位与象意', async () => {
+  for (const { topic, question } of TOPIC_CASES) {
+    const res = await calculate('meihua', {
+      question,
+      divinationTime: NOW,
+      currentTime: NOW,
+      meihua: { method: 'number', number: 18 },
+    });
+    const block = extractBlock(res.prompt.text, '【梅花占事专轴·');
+    assertCompactAndSafe(`梅花·${topic}`, block, `【梅花占事专轴·${topic}】`);
+    if (topic === '失物') {
+      assert.match(block, /(?:西北|正北|东北|正东|东南|正南|西南|正西)/u);
+      assert.match(block, /动/u);
+    }
+    if (topic === '健康') {
+      assert.match(block, /非医疗诊断/u);
+      assert.match(block, /(?:肝胆|心血|脾胃|肺系|肾泌)/u);
+    }
+  }
+});
+
+test('金口诀 代表性占事专轴真实联动四位、空亡、五动三动与四大空亡', async () => {
+  for (const { topic, question } of TOPIC_CASES) {
+    const res = await calculate('jinkoujue', {
+      question,
+      divinationTime: NOW,
+      currentTime: NOW,
+      jinkoujue: { method: 'branch', branch: '午' },
+    });
+    const block = extractBlock(res.prompt.text, '【金口诀占事专轴·');
+    assertCompactAndSafe(`金口诀·${topic}`, block, `【金口诀占事专轴·${topic}】`);
+    assert.match(block, /用爻/u);
+    if (topic === '失物') {
+      assert.match(block, /地分午\(正南\)/u);
+    }
+    if (topic === '健康') {
+      assert.match(block, /非医疗诊断/u);
+      assert.match(block, /(?:肝胆|心血|脾胃|肺系|肾泌)/u);
+    }
+  }
+});
+
+test('太乙神数 代表性占事专轴真实联动主客算、攻守定势、十六神与避阻方位', async () => {
+  for (const { topic, question } of TOPIC_CASES) {
+    const res = await calculate('taiyi', {
+      question,
+      currentTime: NOW,
+      taiyi: { scope: 'hour', date: NOW },
+    });
+    const block = extractBlock(res.prompt.text, '【太乙占事专轴·');
+    assertCompactAndSafe(`太乙·${topic}`, block, `【太乙占事专轴·${topic}】`);
+    assert.match(block, /(?:主算|太乙)/u);
+    if (topic === '抉择') {
+      assert.match(block, /(?:利主守|利客攻|主客)/u);
+      assert.match(block, /十六神/u);
+    }
+    if (topic === '健康') {
+      assert.match(block, /非医疗诊断/u);
+    }
+  }
+});
+
+test('梅花、金口诀、太乙 promptFor* 快照重生成与首算完全一致', async () => {
+  const mhQ = '昨晚背包和身份证丢失了，去哪个方向能找回？';
+  const mh = await calculate('meihua', { question: mhQ, divinationTime: NOW, currentTime: NOW, meihua: { method: 'time' } });
+  const mhFollow = await reprompt({ method: 'meihua', result: JSON.parse(JSON.stringify(mh)), question: mhQ, currentTime: NOW });
+  assert.equal(mhFollow.prompt.text, mh.prompt.text);
+
+  const jkQ = '这次合同纠纷起诉维权能占主动吗？';
+  const jk = await calculate('jinkoujue', { question: jkQ, divinationTime: NOW, currentTime: NOW, jinkoujue: { method: 'time' } });
+  const jkFollow = await reprompt({ method: 'jinkoujue', result: JSON.parse(JSON.stringify(jk)), question: jkQ, currentTime: NOW });
+  assert.equal(jkFollow.prompt.text, jk.prompt.text);
+
+  const tyQ = '今年是守住本盘还是主动开拓新赛道？';
+  const ty = await calculate('taiyi', { question: tyQ, currentTime: NOW, taiyi: { scope: 'year', year: 2026 } });
+  const tyFollow = await reprompt({ method: 'taiyi', result: JSON.parse(JSON.stringify(ty)), question: tyQ, currentTime: NOW });
+  assert.equal(tyFollow.prompt.text, ty.prompt.text);
 });

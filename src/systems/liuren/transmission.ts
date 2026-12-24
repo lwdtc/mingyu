@@ -172,7 +172,6 @@ export function getLiurenGuaTiFacts(context: LiurenGuaTiContext): LiurenGuaTiFac
             branches: [...new Set(match.branches)],
             matchedConditions: match.matchedConditions,
             sourceTitle: rule.sourceTitle,
-            sourceUrl: rule.sourceUrl,
             sourceQuote: rule.sourceQuote,
             sourceQuoteType: rule.sourceQuoteType ?? 'paraphrase',
             ...(rule.sourceNote ? { sourceNote: rule.sourceNote } : {}),
@@ -200,7 +199,7 @@ export function buildTransmissionDetail(
   return `取传采用${rule}，以${initialTransmission.stage}${initialTransmission.branch}为初传发用${sourceText}。`;
 }
 
-/** 按已确定的课传生成焦点与应期资料，供排盘和旧盘核验共用。 */
+/** 按已确定的课传生成焦点与应期资料。 */
 export function buildLiurenFocusEvidence(input: {
   rule: string;
   transmissions: LiurenTransmission[];

@@ -1,23 +1,13 @@
 import { z } from 'zod';
-import { embeddedInputSchema, snapshotDataSchemas, whenMethod } from '../prompt/reprompt/contract';
+import { checkPointClock, embeddedInputSchema, pointClockCondition, snapshotDataSchemas, whenMethod } from '../prompt/reprompt/contract';
 import { randomDivinationMethods } from '../core/random-methods';
-import { methodEnglishLabels, methodIds, methodLabels, type Method } from '../method-meta';
+import { methodEnglishLabels, methodIds, methodLabels, type Method, type MethodWithClassics, type MethodWithoutPromptOptions } from '../method-meta';
 import { isoTime, outputLanguage, requiredQuestion } from './shared';
-import {
-  zhouyiInput, calendarInput, instantInput, numberEnergyInput,
-  baziReverseInput, characterQueryInput, chineseNameInput, chineseNamingInput,
-} from './reference';
-import {
-  qizhengInput, qizhengRangeInput, ziweiIndependentInput, ziweiSynastryIndependentInput,
-  baziZiweiIndependentInput, astrolabeIndependentInput, astrolabeRangeInput,
-  astrolabeSynastryIndependentInput, vedicInput, suyaoInput, humanDesignInput, mayaInput, baziIndependentInput, baziSynastryIndependentInput, mingluInput, fortuneInput,
-} from './birth';
-import {
-  randomDivinationInput, liuyaoInput, liurenInput, jinkoujueInput, taiyiInput, wuyunInput,
-  huangjiInput, tarotInput, lenormandInput, xiaoliurenInput, ssgwInput, sanshanShengbeiInput,
-  zhugeInput, runesInput, ziweiCardsInput, yapaiInput, horaryInput, meihuaInput, qimenInput, qimenLifetimeInput,
-} from './divination';
+import { zhouyiInput, calendarInput, instantInput, numberEnergyInput, baziReverseInput, characterQueryInput, chineseNameInput, chineseNamingInput, } from './reference';
+import { qizhengInput, qizhengRangeInput, ziweiIndependentInput, ziweiSynastryIndependentInput, baziZiweiIndependentInput, astrolabeIndependentInput, astrolabeRangeInput, astrolabeSynastryIndependentInput, vedicInput, suyaoInput, humanDesignInput, mayaInput, baziIndependentInput, baziSynastryIndependentInput, mingluInput, fortuneInput, } from './birth';
+import { randomDivinationInput, liuyaoInput, liurenInput, jinkoujueInput, taiyiInput, wuyunInput, huangjiInput, tarotInput, lenormandInput, xiaoliurenInput, ssgwInput, sanshanShengbeiInput, zhugeInput, runesInput, ziweiCardsInput, yapaiInput, horaryInput, meihuaInput, qimenInput, qimenLifetimeInput, } from './divination';
 import { almanacInput, bazhaiInput, xuankongInput, residentialInput } from './fengshui';
+import { noPromptMessage } from '../core/method-capabilities';
 
 export { randomDivinationMethods } from '../core/random-methods';
 export {
@@ -92,6 +82,23 @@ type SchemaMetaDrift =
 const assertNoSchemaMetaDrift: SchemaMetaDrift extends never ? true : never = true;
 void assertNoSchemaMetaDrift;
 
+type SchemaWithClassics = {
+  [M in Method]: (typeof inputSchemas)[M]['shape'] extends { prompt: z.ZodOptional<infer S> }
+    ? S extends { shape: { includeClassics: z.ZodType } } ? M : never
+    : never
+}[Method];
+type ClassicsCapabilityDrift = Exclude<MethodWithClassics, SchemaWithClassics> | Exclude<SchemaWithClassics, MethodWithClassics>;
+const assertNoClassicsCapabilityDrift: ClassicsCapabilityDrift extends never ? true : never = true;
+void assertNoClassicsCapabilityDrift;
+
+type SchemaWithoutPrompt = {
+  [M in Exclude<Method, 'random-divination'>]: 'prompt' extends keyof (typeof inputSchemas)[M]['shape'] ? never : M
+}[Exclude<Method, 'random-divination'>];
+type PromptOptionsDrift =
+  | Exclude<MethodWithoutPromptOptions, SchemaWithoutPrompt> | Exclude<SchemaWithoutPrompt, MethodWithoutPromptOptions>;
+const assertNoPromptOptionsDrift: PromptOptionsDrift extends never ? true : never = true;
+void assertNoPromptOptionsDrift;
+
 const promptOptions = z.looseObject({}).optional();
 
 export function methodPromptSchema(method: Method) {
@@ -133,6 +140,7 @@ function conditionMetadata(
 }
 
 const snapshotCondition = memoizeMethodCondition((method) => whenMethod(method, {
+  ...(method === 'minglu' ? { required: ['snapshotQuestion'] } : {}),
   properties: { data: embeddedInputSchema(snapshotDataSchemas[method]) },
 }));
 
@@ -145,13 +153,18 @@ function createSavedResult(enabled: readonly Method[], compactSchema = false) {
     method: enabledMethodSchema(enabled),
     currentTime: isoTime,
     data: z.looseObject({}),
+    snapshotQuestion: requiredQuestion.optional().describe('命录完整结果中的原题，重建原盘时必填，与本次追问分开。'),
     promptOptions: promptOptions.describe('原结果保存的提示词选项；追问未指定 prompt 时沿用。'),
     outputLanguage: outputLanguage.describe('原结果保存的输出语言；追问未指定 outputLanguage 时沿用。'),
   }).superRefine((value, ctx) => {
+    if (value.method === 'minglu' && value.snapshotQuestion === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['snapshotQuestion'], message: '命录结果缺少原题，请使用完整结果或核对原资料后重新排盘。' });
+    }
+    checkPointClock(value, ctx);
     const checked = snapshotDataSchemas[value.method].safeParse(value.data);
     if (!checked.success) addPrefixedIssues(ctx, checked.error, ['data']);
   }).describe('之前计算接口返回的完整结果；盘面内容由调用方提供。')
-    .meta(conditionMetadata(enabled, snapshotCondition, compactSchema));
+    .meta(Object.assign(conditionMetadata(enabled, snapshotCondition, compactSchema), compactSchema ? {} : pointClockCondition));
 }
 
 const repromptOptions = {
@@ -161,13 +174,9 @@ const repromptOptions = {
   outputLanguage,
 };
 
-import { NO_PROMPT_MESSAGES } from '../core/method-capabilities';
-
 function promptProperties(schema: object | false, method: Method) {
   return {
-    properties: { prompt: schema, result: { properties: { method: { const: method } } } },
-    if: { not: { required: ['prompt'] } },
-    then: { properties: { result: { properties: { promptOptions: schema } } } },
+    properties: { prompt: schema, result: { properties: { method: { const: method }, promptOptions: schema } } },
   };
 }
 
@@ -202,21 +211,25 @@ function checkRepromptSelection(value: RepromptSelection, ctx: z.RefinementCtx) 
       params: { domainCode: 'REPROMPT_METHOD_MISMATCH' } });
     return;
   }
-  const options = value.prompt ?? value.result?.promptOptions;
-  if (options === undefined || !value.method) return;
-  const path = value.prompt !== undefined ? ['prompt'] : ['result', 'promptOptions'];
+  if (!value.method) return;
   const selected = value.result?.data.selectedMethod;
   const method = value.method === 'random-divination'
     ? randomDivinationMethods.find((id) => id === selected)
     : value.method;
   if (!method) return; // The token supplies the selected method after decoding.
   const schema = methodPromptSchema(method);
-  if (schema) {
-    const checked = schema.safeParse(options);
-    if (!checked.success) addPrefixedIssues(ctx, checked.error, path);
-  } else {
-    ctx.addIssue({ code: 'custom', path,
-      message: NO_PROMPT_MESSAGES[method as keyof typeof NO_PROMPT_MESSAGES] ?? '此方法不支持提示词选项。' });
+  // 新选项只决定这次如何解读，不能绕过原盘选项的校验。
+  for (const [options, path] of [
+    [value.result?.promptOptions, ['result', 'promptOptions']],
+    [value.prompt, ['prompt']],
+  ] as const) {
+    if (options === undefined) continue;
+    if (schema) {
+      const checked = schema.safeParse(options);
+      if (!checked.success) addPrefixedIssues(ctx, checked.error, [...path]);
+    } else {
+      ctx.addIssue({ code: 'custom', path: [...path], message: noPromptMessage(method) });
+    }
   }
 }
 

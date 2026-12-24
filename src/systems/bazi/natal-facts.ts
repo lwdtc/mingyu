@@ -24,7 +24,7 @@ const stemElements: Record<string, string> = STEM_WUXING;
 const pairs = (values: string[]) => new Set(values.flatMap(([a, b]) => [a + b, b + a]));
 const pairLabels = tables.pairLabels;
 export type PillarRelationKind = keyof typeof pairLabels;
-type PillarRelation = { kind: PillarRelationKind; name: string; values: string[]; subtype?: string };
+type PillarRelation = { kind: PillarRelationKind; name: string; values: string[]; subtype?: string; element?: string };
 
 export const branchFormationGroups = [
   ...Object.entries(SANHE_GROUPS).map(([name, members]) => ({ name: '三合局' as const, element: SANHE_WUXING[name], members: members.join('') })),
@@ -32,6 +32,18 @@ export const branchFormationGroups = [
 ];
 export const halfGroups = tables.halfGroups;
 const halfPairs = halfGroups.map((group) => ({ ...group, pairs: pairs([group.members]) }));
+const archPairs = Object.entries(SANHE_GROUPS).map(([name, [first, mid, last]]) => ({
+  element: SANHE_WUXING[name], mid, pairs: pairs([first + last]),
+}));
+
+/** 三合中的生旺、旺墓为半合，生墓两端只拱缺失的中神。 */
+export function matchSanhePair(a: string, b: string) {
+  const pair = a + b;
+  const half = halfPairs.find(item => item.pairs.has(pair));
+  if (half) return { kind: 'banhe' as const, name: half.name, element: half.element };
+  const arch = archPairs.find(item => item.pairs.has(pair));
+  if (arch) return { kind: 'gonghe' as const, element: arch.element, mid: arch.mid };
+}
 const tenGods = ['比肩', '劫财', '正印', '偏印', '食神', '伤官', '正财', '偏财', '正官', '七杀'] as const;
 const familyMembers = tables.familyMembers;
 export function stemElementOf(stem: string) {
@@ -96,7 +108,7 @@ export function buildNatalFacts(pillars: Pillars, commanderStem?: string) {
         .map((other) => ({ position: other, branch: pillars[other].zhi }));
       return root.hiddenStems.flatMap((hidden, index) => stemElements[hidden.stem] === stemElement ? [{
         position: rootPosition, branch: root.zhi, stem: hidden.stem, hiddenIndex: index,
-        hiddenRole: (['本气', '中气', '余气'] as const)[index], kind: hidden.stem === stem ? '本根' as const : '同气根' as const, clashSources,
+        hiddenRole: (['本气', '中气', '余气'] as const)[index], kind: index === 0 && hidden.stem === stem ? '本根' as const : '同气根' as const, clashSources,
       }] : []);
     });
     return { position, stem, tenGod: position === 'day' ? getTenStar(stem, stem) : tenGod,
@@ -121,5 +133,17 @@ export function buildNatalFacts(pillars: Pillars, commanderStem?: string) {
   }));
   return { relations, roots, tenGodDistribution, tenGodFamilies, exposedStems,
     limitation: '配对和透藏只反映原局结构；是否合化、冲根、作用成立或身强身弱，须另行分析。' };
+}
+
+/** 根据性别统一返回配偶星十神名称；性别未知时按入参决定返回全集或空。 */
+export function getSpouseTenGods(gender?: 'male' | 'female', includeAllIfUnknown = false): readonly string[] {
+  if (gender === 'male') return ['正财', '偏财'];
+  if (gender === 'female') return ['正官', '七杀'];
+  return includeAllIfUnknown ? ['正财', '偏财', '正官', '七杀'] : [];
+}
+
+/** 统一性别对应的八字乾坤造称谓。 */
+export function formatBaziGenderLabel(gender?: 'male' | 'female'): string {
+  return gender === 'male' ? '乾造（男）' : gender === 'female' ? '坤造（女）' : '';
 }
 
